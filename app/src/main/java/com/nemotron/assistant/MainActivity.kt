@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action
-        if (action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_ASSIST) {
+        if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
             startListening()
         }
     }
