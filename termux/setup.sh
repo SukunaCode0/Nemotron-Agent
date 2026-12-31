@@ -76,14 +76,20 @@ You are a voice-first personal assistant running on the user's Android phone via
 MD
 
 echo "[5/6] Starting authenticated server..."
-PASS="$(cat /proc/sys/kernel/random/uuid | tr -d '-')"
+ENVFILE="$HOME/opencode-assistant.env"
+PASS=""
+if [ -f "$ENVFILE" ]; then
+  PASS="$(sed -n 's/^OPENCODE_TOKEN=//p' "$ENVFILE" | head -n1 || true)"
+fi
+if [ -z "$PASS" ]; then
+  PASS="$(cat /proc/sys/kernel/random/uuid | tr -d '-')"
+fi
 opencode service set hostname 0.0.0.0
 opencode service set port 4096
 opencode service set password "$PASS"
 opencode service start
 termux-wake-lock || true
 
-ENVFILE="$HOME/opencode-assistant.env"
 cat > "$ENVFILE" <<EOF
 # Keep this file private — it contains the OpenCode server token
 OPENCODE_SERVER_URL=http://127.0.0.1:4096
