@@ -1,0 +1,109 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Termux setup for OpenCode V2 + NVIDIA NIM (Nemotron 3 Ultra 550B A55B)
+# Run with: bash setup.sh
+
+set -euo pipefail
+
+echo "=== OpenCode V2 + NVIDIA NIM assistant setup (Termux) ==="
+
+if [ -z "${TERMUX_VERSION:-}" ] && [ ! -d "/data/data/com.termux/files/usr" ]; then
+  echo "Error: this script must run inside Termux on Android." >&2
+  exit 1
+fi
+
+echo "[1/6] Installing packages..."
+pkg update -y
+pkg install -y nodejs curl git ca-certificates openssl-tool termux-tools
+
+echo "[2/6] Installing OpenCode V2 CLI..."
+if ! command -v opencode >/dev/null 2>&1; then
+  npm install -g @opencode/cli
+fi
+opencode --version || true
+
+echo "[3/6] NVIDIA API key..."
+CONFIG_DIR="$HOME/.config/opencode"
+mkdir -p "$CONFIG_DIR/agents"
+if ! grep -q '^export NVIDIA_API_KEY=' "$HOME/.bashrc" 2>/dev/null; then
+  echo "Get a key at https://build.nvidia.com (NVIDIA_API_KEY, starts with nvapi-)."
+  printf 'Paste your NVIDIA API key: '
+  read -r -s NVKEY
+  echo
+  if [ -z "$NVKEY" ]; then
+    echo "Error: no key entered." >&2
+    exit 1
+  fi
+  printf '\nexport NVIDIA_API_KEY=%q\n' "$NVKEY" >> "$HOME/.bashrc"
+  chmod 600 "$HOME/.bashrc"
+  unset NVKEY
+fi
+# shellcheck disable=SC1091
+source "$HOME/.bashrc"
+if [ -z "${NVIDIA_API_KEY:-}" ]; then
+  echo "Error: NVIDIA_API_KEY is not set. Add 'export NVIDIA_API_KEY=nvapi-...' to ~/.bashrc" >&2
+  exit 1
+fi
+
+echo "[4/6] Writing OpenCode config..."
+CFG="$CONFIG_DIR/opencode.jsonc"
+if [ -f "$CFG" ]; then
+  cp "$CFG" "$CFG.bak.$(date +%s)"
+fi
+cat > "$CFG" <<'JSON'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b"
+}
+JSON
+
+cat > "$CONFIG_DIR/agents/voice-assistant.md" <<'MD'
+---
+description: Concise voice-first assistant backed by Nemotron and OpenCode tools
+mode: primary
+---
+You are a voice-first personal assistant running on the user's Android phone via Termux.
+
+- Keep spoken replies short (1-3 sentences) unless the user asks for detail.
+- When a request needs tools (files, shell, commands), actually use them and briefly state what you are doing.
+- Before destructive commands, explain what you are about to do and wait for approval.
+- When you finish, state the result plainly so it can be read aloud.
+MD
+
+echo "[5/6] Starting authenticated server..."
+PASS="$(cat /proc/sys/kernel/random/uuid | tr -d '-')"
+opencode service set hostname 0.0.0.0
+opencode service set port 4096
+opencode service set password "$PASS"
+opencode service start
+termux-wake-lock || true
+
+ENVFILE="$HOME/opencode-assistant.env"
+cat > "$ENVFILE" <<EOF
+# Keep this file private — it contains the OpenCode server token
+OPENCODE_SERVER_URL=http://127.0.0.1:4096
+OPENCODE_TOKEN=$PASS
+EOF
+chmod 600 "$ENVFILE"
+
+cat > "$HOME/start-assistant.sh" <<'SH'
+#!/data/data/com.termux/files/usr/bin/bash
+termux-wake-lock || true
+# shellcheck disable=SC1091
+source "$HOME/opencode-assistant.env"
+opencode service start || true
+echo "OpenCode ready at $OPENCODE_SERVER_URL"
+echo "Run 'opencode pair' for a fresh pairing QR/token."
+SH
+chmod +x "$HOME/start-assistant.sh"
+
+echo "[6/6] Done."
+IP="$(getprop dhcp.wlan0.ipaddress 2>/dev/null | tr ' ' '\n' | head -n1 || true)"
+echo
+echo "Android app settings:"
+echo "  Server URL : http://127.0.0.1:4096   (same phone; or http://$IP:4096 from another device)"
+echo "  Token      : $PASS"
+echo
+echo "Optional: run 'opencode pair' to get a one-time QR pairing link instead."
+echo "In the Android app: tap 'Set as default assistant', then long-press Home."
+echo "To keep Termux running in the background: disable battery optimisation for Termux,"
+echo "and consider Termux:Boot + Termux:Widget (start-assistant.sh)."
