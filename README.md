@@ -10,7 +10,7 @@ To build locally: open `app/` in Android Studio (or `gradle assembleDebug` with 
 ## One-time setup on the phone
 1. In Termux, run `bash termux/setup.sh` (sets `NVIDIA_API_KEY`, installs OpenCode V2, starts the server on port 4096).
 2. Run `opencode pair` in Termux and copy the printed link (e.g. `http://127.0.0.1:49374/auth/connect/...`).
-3. In the app, open **Settings**, paste that link into **Connect with pair link**, and tap **Connect with pair link**. The app derives the server URL and exchanges the one-time code for the token itself. (Manual URL + token entry is still available under Advanced.)
+3. Open the app: on the sign-in screen, paste that link and tap **Connect**. The app derives the server URL and exchanges the one-time code for the token itself. (Manual URL + token entry is available under Advanced or Settings.)
 4. Tap **Set as assistant** and choose this app as the default assistant, then long-press Home.
 
 ## What the app does
