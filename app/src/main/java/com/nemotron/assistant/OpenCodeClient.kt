@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 class OpenCodeClient(private val baseUrl: String, private val token: String) {
@@ -81,7 +82,7 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
             if (!response.isSuccessful) {
                 throw IOException("Event stream HTTP ${response.code}")
             }
-            val reader = response.body!!.charStream().buffered()
+            val reader = InputStreamReader(response.body!!.byteStream(), Charsets.UTF_8).buffered()
             while (true) {
                 ensureActive()
                 val line = reader.readLine() ?: break
