@@ -2,8 +2,10 @@ package com.nemotron.assistant
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -20,6 +22,12 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .build()
+
+    fun close() {
+        http.dispatcher.cancelAll()
+        http.connectionPool.evictAll()
+        http.dispatcher.executorService.shutdown()
+    }
 
     private fun endpoint(path: String): String = baseUrl.trimEnd('/') + path
 
@@ -78,25 +86,33 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
             .header("Accept", "text/event-stream")
             .get()
             .build()
-        http.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Event stream HTTP ${response.code}")
-            }
-            val reader = InputStreamReader(response.body!!.byteStream(), Charsets.UTF_8).buffered()
-            while (true) {
-                ensureActive()
-                val line = reader.readLine() ?: break
-                if (line.startsWith("data:")) {
-                    val payload = line.removePrefix("data:").trim()
-                    if (payload.isNotEmpty() && payload != "[DONE]") {
-                        try {
-                            onEvent(JSONObject(payload))
-                        } catch (e: Exception) {
-                            Log.w("OpenCode", "Ignoring malformed event: ${payload.take(200)}", e)
+        val call = http.newCall(req)
+        val cancelOnDispose = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("Event stream HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IOException("Event stream had no body")
+                val reader = InputStreamReader(body.byteStream(), Charsets.UTF_8).buffered()
+                while (true) {
+                    ensureActive()
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("data:")) {
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.isNotEmpty() && payload != "[DONE]") {
+                            try {
+                                onEvent(JSONObject(payload))
+                            } catch (e: Exception) {
+                                Log.w("OpenCode", "Ignoring malformed event: ${payload.take(200)}", e)
+                            }
                         }
                     }
                 }
             }
+        } finally {
+            cancelOnDispose?.dispose()
+            call.cancel()
         }
     }
 }
