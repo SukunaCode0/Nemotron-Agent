@@ -5,6 +5,7 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -14,7 +15,11 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,9 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,36 +49,63 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TimelineItem(val time: String, val label: String, val detail: String, val kind: Kind) {
-    enum class Kind { INFO, TOOL, TEXT, ERROR }
-}
+private val BG_TOP = Color(0xFF1B2A47)
+private val BG_MID = Color(0xFF0E121A)
+private val BG_BOTTOM = Color(0xFF0A0D13)
+private val SURFACE = Color(0xFF151C28)
+private val BORDER = Color(0xFF2B364A)
+private val ACCENT = Color(0xFF93C5FD)
+private val MUTED = Color(0xFF94A3B8)
+private val GREEN = Color(0xFF34D399)
+private val AMBER = Color(0xFFFBBF24)
+private val RED = Color(0xFFF87171)
+private val BLUE_GRADIENT = Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF4F46E5)))
+private val LOGO_GRADIENT = Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFF6366F1)))
+
+enum class ChatKind { USER, AI, INFO }
+data class ChatItem(val kind: ChatKind, val text: String)
+data class TaskLine(val id: String, val done: Boolean, val failed: Boolean, val label: String)
 
 class AssistantState {
     var serverUrl by mutableStateOf("http://127.0.0.1:4096")
     var token by mutableStateOf("")
     var sessionId by mutableStateOf("")
     var connected by mutableStateOf(false)
-    var statusText by mutableStateOf("Not connected")
+    var statusText by mutableStateOf("Setup")
     var listening by mutableStateOf(false)
-    var showSettings by mutableStateOf(false)
+    var showAdvanced by mutableStateOf(false)
     var draft by mutableStateOf("")
     var answer by mutableStateOf("")
     var speakingEnabled by mutableStateOf(true)
     var pendingPermission by mutableStateOf<Pair<String, String>?>(null)
-    var timeline by mutableStateOf(listOf<TimelineItem>())
+    var chat by mutableStateOf(listOf<ChatItem>())
+    var tasks by mutableStateOf(listOf<TaskLine>())
+    var pairLink by mutableStateOf("")
+    var modelLabel by mutableStateOf("Nemotron Assistant")
+    var showSettings by mutableStateOf(false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -97,7 +133,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        state.serverUrl = prefs.getString("serverUrl", "http://127.0.0.1:4096") ?: "http://127.0.0.1:4096"
+        state.serverUrl = prefs.getString("serverUrl", "") ?: ""
         state.token = prefs.getString("token", "") ?: ""
         state.sessionId = prefs.getString("sessionId", "") ?: ""
         state.speakingEnabled = prefs.getBoolean("tts", true)
@@ -105,19 +141,31 @@ class MainActivity : ComponentActivity() {
             if (status != TextToSpeech.SUCCESS) state.speakingEnabled = false
         }
         setContent {
-            AssistantScreen(
-                state = state,
-                onSend = { sendText(it) },
-                onMic = { startListening() },
-                onStop = { interrupt() },
-                onNewSession = { newSession() },
-                onRole = { requestAssistantRole() },
-                onTest = { reconnect() },
-                onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
-                onPermission = { id, decision -> answerPermission(id, decision) }
+            val colors = darkColorScheme(
+                primary = Color(0xFF3B82F6),
+                onPrimary = Color.White,
+                secondary = ACCENT,
+                background = BG_BOTTOM,
+                surface = SURFACE,
+                onBackground = Color(0xFFF8FAFC),
+                onSurface = Color(0xFFF8FAFC)
             )
+            MaterialTheme(colorScheme = colors) {
+                AssistantApp(
+                    state = state,
+                    onSend = { sendText(it) },
+                    onMic = { startListening() },
+                    onStop = { interrupt() },
+                    onNewSession = { newSession() },
+                    onRole = { requestAssistantRole() },
+                    onTest = { reconnect() },
+                    onPair = { connectWithPairLink(it) },
+                    onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
+                    onPermission = { id, decision -> answerPermission(id, decision) }
+                )
+            }
         }
-        reconnect()
+        if (state.token.isNotBlank()) reconnect()
         handleIntent(intent)
     }
 
@@ -137,16 +185,72 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action
-        if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
+        if (action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_ASSIST) {
             startListening()
         }
     }
 
     private fun client(): OpenCodeClient = OpenCodeClient(state.serverUrl, state.token)
 
-    private fun addEvent(label: String, detail: String, kind: TimelineItem.Kind) {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        state.timeline = (state.timeline + TimelineItem(time, label, detail, kind)).takeLast(100)
+    private fun addInfo(text: String) {
+        state.chat = (state.chat + ChatItem(ChatKind.INFO, text)).takeLast(80)
+    }
+
+    private fun parsePairLink(raw: String): Pair<String, String> {
+        val uri = Uri.parse(raw)
+        val scheme = uri.scheme
+        if (scheme != "http" && scheme != "https") {
+            throw IllegalArgumentException("Link must start with http:// or https://")
+        }
+        val host = uri.host ?: throw IllegalArgumentException("No host found in link")
+        val port = uri.port
+        val base = "$scheme://$host" + (if (port > 0) ":$port" else "")
+        val segs = uri.pathSegments
+        if (segs.size < 3 || segs[0] != "auth" || segs[1] != "connect") {
+            throw IllegalArgumentException("Expected an /auth/connect/CODE link from 'opencode pair'")
+        }
+        return base to segs[2]
+    }
+
+    private suspend fun exchangePairCode(baseUrl: String, code: String): String = withContext(Dispatchers.IO) {
+        val url = (baseUrl.trimEnd('/') + "/auth/connect/" + Uri.encode(code)).toHttpUrl()
+        val req = Request.Builder().url(url).header("Accept", "application/json").get().build()
+        OkHttpClient().newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("Pairing rejected (HTTP ${resp.code}): ${body.take(160)}")
+            }
+            JSONObject(body).optString("token").ifBlank {
+                throw IOException("Pairing response contained no token")
+            }
+        }
+    }
+
+    private fun connectWithPairLink(input: String) {
+        val link = input.trim()
+        if (link.isEmpty()) {
+            addInfo("Paste the link printed by 'opencode pair' first.")
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                val (base, code) = parsePairLink(link)
+                val tok = exchangePairCode(base, code)
+                state.serverUrl = base
+                state.token = tok
+                state.sessionId = ""
+                state.pairLink = ""
+                prefs.edit()
+                    .putString("serverUrl", base)
+                    .putString("token", tok)
+                    .putString("sessionId", "")
+                    .apply()
+                addInfo("Connected to $base")
+                reconnect()
+            } catch (e: Exception) {
+                addInfo("Pair failed: ${e.message?.take(180) ?: "invalid link"}")
+            }
+        }
     }
 
     private fun saveSettings(url: String, tok: String, speak: Boolean) {
@@ -160,7 +264,7 @@ class MainActivity : ComponentActivity() {
             .putString("sessionId", "")
             .putBoolean("tts", speak)
             .apply()
-        addEvent("Settings", "Saved server URL and token", TimelineItem.Kind.INFO)
+        addInfo("Saved server URL and token.")
         reconnect()
     }
 
@@ -168,15 +272,12 @@ class MainActivity : ComponentActivity() {
         streamJob?.cancel()
         apiJob?.cancel()
         state.connected = false
-        state.statusText = "Connecting..."
-        if (state.serverUrl.isBlank() || state.token.isBlank()) {
-            state.statusText = "Enter server URL and token in Settings"
-            return
-        }
+        state.statusText = if (state.token.isBlank()) "Setup" else "Connecting"
+        if (state.serverUrl.isBlank() || state.token.isBlank()) return
         val c = try {
             client()
         } catch (e: Exception) {
-            state.statusText = "Invalid server URL"
+            state.statusText = "Setup"
             return
         }
         streamJob = lifecycleScope.launch {
@@ -185,7 +286,7 @@ class MainActivity : ComponentActivity() {
                     c.subscribe(EVENT_TYPES) { ev -> handleEvent(ev) }
                 } catch (e: Exception) {
                     state.connected = false
-                    state.statusText = "Stream lost, retrying..."
+                    state.statusText = "Reconnecting"
                     delay(1500)
                     continue
                 }
@@ -196,20 +297,28 @@ class MainActivity : ComponentActivity() {
             try {
                 c.info()
                 state.connected = true
-                state.statusText = "Connected"
+                state.statusText = "Ready"
                 if (state.sessionId.isBlank()) {
                     val s = c.createSession("Voice Assistant")
                     state.sessionId = s.optString("id")
                     prefs.edit().putString("sessionId", state.sessionId).apply()
-                    addEvent("Session", "Created new session", TimelineItem.Kind.INFO)
-                } else {
-                    addEvent("Session", "Resumed session ${state.sessionId.take(8)}", TimelineItem.Kind.INFO)
                 }
             } catch (e: Exception) {
                 state.connected = false
-                state.statusText = "Connection failed: ${e.message?.take(100)}"
-                addEvent("Error", e.message?.take(200) ?: "unknown", TimelineItem.Kind.ERROR)
+                state.statusText = "Offline"
+                addInfo("Connection failed: ${e.message?.take(140)}")
             }
+        }
+    }
+
+    private fun upsertTask(id: String, done: Boolean, failed: Boolean, label: String) {
+        val idx = state.tasks.indexOfFirst { it.id == id }
+        state.tasks = if (idx >= 0) {
+            state.tasks.mapIndexed { i, t ->
+                if (i == idx) t.copy(done = done, failed = failed, label = label) else t
+            }
+        } else {
+            (state.tasks + TaskLine(id, done, failed, label)).takeLast(6)
         }
     }
 
@@ -217,7 +326,7 @@ class MainActivity : ComponentActivity() {
         val type = ev.optString("type")
         if (type == "server.connected" || type == "config.updated") {
             state.connected = true
-            state.statusText = "Connected"
+            state.statusText = "Ready"
             return
         }
         val data = ev.optJSONObject("data") ?: return
@@ -226,37 +335,34 @@ class MainActivity : ComponentActivity() {
         when (type) {
             "session.step.started" -> {
                 val model = data.optString("model")
-                addEvent("Step", "model=$model", TimelineItem.Kind.INFO)
+                if (model.isNotBlank()) state.modelLabel = model
             }
             "session.tool.called" -> {
                 val input = data.optJSONObject("input")
                 val toolName = input?.optString("tool").orEmpty().ifBlank { data.optString("id") }
-                val args = input?.toString()?.take(140).orEmpty()
-                addEvent("Tool call", (toolName + " " + args).trim(), TimelineItem.Kind.TOOL)
+                val args = input?.toString()?.take(90).orEmpty()
+                val id = data.optString("id")
+                upsertTask(id, false, false, (toolName + " " + args).trim())
             }
             "session.tool.progress" -> {
                 val meta = data.optJSONObject("metadata")
-                addEvent("Tool progress", (meta?.toString() ?: "working").take(160), TimelineItem.Kind.INFO)
+                upsertTask(data.optString("id"), false, false, (meta?.toString() ?: "working").take(90))
             }
-            "session.tool.success" -> addEvent("Tool done", data.optString("id"), TimelineItem.Kind.TOOL)
-            "session.tool.failed" -> addEvent(
-                "Tool failed",
-                data.optJSONObject("error")?.toString()?.take(200) ?: "unknown error",
-                TimelineItem.Kind.ERROR
+            "session.tool.success" -> upsertTask(data.optString("id"), true, false, "done")
+            "session.tool.failed" -> upsertTask(
+                data.optString("id"), true, true,
+                data.optJSONObject("error")?.toString()?.take(100) ?: "failed"
             )
             "session.text.delta" -> {
                 val delta = data.optString("delta")
-                if (delta.isNotEmpty()) {
-                    state.answer = state.answer + delta
-                }
+                if (delta.isNotEmpty()) state.answer += delta
             }
             "permission.asked" -> {
                 val id = data.optString("id")
                 val action = data.optString("action")
                 val resources = data.optJSONArray("resources")
                 val resText = (0 until (resources?.length() ?: 0)).joinToString(", ") { resources!!.optString(it) }
-                state.pendingPermission = id to "$action on ${resText.take(160)}"
-                addEvent("Approval needed", ("$action: $resText").take(220), TimelineItem.Kind.ERROR)
+                state.pendingPermission = id to ("$action on ${resText.take(140)}")
             }
             "session.status" -> {
                 val st = data.optJSONObject("status")?.optString("type") ?: ""
@@ -266,14 +372,14 @@ class MainActivity : ComponentActivity() {
                 state.statusText = "Ready"
                 val reply = state.answer.trim()
                 if (reply.isNotEmpty()) {
-                    addEvent("Reply", reply.take(240), TimelineItem.Kind.TEXT)
+                    state.chat = (state.chat + ChatItem(ChatKind.AI, reply)).takeLast(80)
                     speak(reply)
                     state.answer = ""
                 }
             }
             "session.execution.failed" -> {
                 state.statusText = "Error"
-                addEvent("Execution failed", data.toString().take(220), TimelineItem.Kind.ERROR)
+                addInfo("Execution failed: ${data.toString().take(160)}")
             }
         }
     }
@@ -288,13 +394,14 @@ class MainActivity : ComponentActivity() {
         val text = input.trim()
         if (text.isEmpty()) return
         if (state.serverUrl.isBlank() || state.token.isBlank()) {
-            addEvent("Error", "Set server URL and token in Settings first", TimelineItem.Kind.ERROR)
+            addInfo("Connect with your pair link first.")
             return
         }
         state.draft = ""
         state.answer = ""
+        state.tasks = emptyList()
         state.statusText = "Working"
-        addEvent("You", text.take(200), TimelineItem.Kind.TEXT)
+        state.chat = (state.chat + ChatItem(ChatKind.USER, text)).takeLast(80)
         lifecycleScope.launch {
             try {
                 val c = client()
@@ -305,8 +412,8 @@ class MainActivity : ComponentActivity() {
                 }
                 c.sendPrompt(state.sessionId, text)
             } catch (e: Exception) {
-                state.statusText = "Send failed"
-                addEvent("Error", e.message?.take(200) ?: "unknown", TimelineItem.Kind.ERROR)
+                state.statusText = "Error"
+                addInfo("Send failed: ${e.message?.take(160)}")
             }
         }
     }
@@ -316,10 +423,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 client().interrupt(state.sessionId)
-                state.statusText = "Interrupted"
-                addEvent("Stop", "Interrupted current run", TimelineItem.Kind.INFO)
+                state.statusText = "Ready"
+                addInfo("Stopped current run.")
             } catch (e: Exception) {
-                addEvent("Error", e.message?.take(200) ?: "unknown", TimelineItem.Kind.ERROR)
+                addInfo("Stop failed: ${e.message?.take(160)}")
             }
         }
     }
@@ -327,9 +434,10 @@ class MainActivity : ComponentActivity() {
     private fun newSession() {
         state.sessionId = ""
         state.answer = ""
+        state.tasks = emptyList()
+        state.chat = emptyList()
         state.pendingPermission = null
         prefs.edit().putString("sessionId", "").apply()
-        addEvent("Session", "Starting fresh session on next message", TimelineItem.Kind.INFO)
         reconnect()
     }
 
@@ -339,9 +447,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 client().replyPermission(state.sessionId, requestId, decision)
-                addEvent("Approval", "$decision", TimelineItem.Kind.INFO)
+                addInfo("Permission: $decision")
             } catch (e: Exception) {
-                addEvent("Error", e.message?.take(200) ?: "unknown", TimelineItem.Kind.ERROR)
+                addInfo("Permission reply failed: ${e.message?.take(160)}")
             }
         }
     }
@@ -350,14 +458,14 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 29) {
             val rm = getSystemService(RoleManager::class.java)
             if (rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
-                addEvent("Assistant", "Already the default assistant", TimelineItem.Kind.INFO)
+                addInfo("Already the default assistant.")
             } else if (rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
                 roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
             } else {
-                addEvent("Assistant", "Assistant role unavailable on this device", TimelineItem.Kind.ERROR)
+                addInfo("Assistant role unavailable on this device.")
             }
         } else {
-            addEvent("Assistant", "Requires Android 10 or newer", TimelineItem.Kind.ERROR)
+            addInfo("Requires Android 10 or newer.")
         }
     }
 
@@ -373,20 +481,20 @@ class MainActivity : ComponentActivity() {
         }
         if (state.listening) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            addEvent("Voice", "Speech recognition is not available on this device", TimelineItem.Kind.ERROR)
+            addInfo("Speech recognition is not available on this device.")
             return
         }
         if (speech == null) {
             speech = SpeechRecognizer.createSpeechRecognizer(this)
             speech?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { addEvent("Voice", "Listening...", TimelineItem.Kind.INFO) }
+                override fun onReadyForSpeech(params: Bundle?) { state.listening = true }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onError(error: Int) {
                     state.listening = false
-                    addEvent("Voice", "Error ${error}", TimelineItem.Kind.ERROR)
+                    addInfo("Voice error $error")
                 }
                 override fun onResults(results: Bundle?) {
                     state.listening = false
@@ -427,7 +535,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AssistantScreen(
+private fun AssistantApp(
     state: AssistantState,
     onSend: (String) -> Unit,
     onMic: () -> Unit,
@@ -435,134 +543,419 @@ private fun AssistantScreen(
     onNewSession: () -> Unit,
     onRole: () -> Unit,
     onTest: () -> Unit,
+    onPair: (String) -> Unit,
     onSave: (String, String, Boolean) -> Unit,
     onPermission: (String, String) -> Unit
 ) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(state.timeline.size) {
-        if (state.timeline.isNotEmpty()) listState.animateScrollToItem(state.timeline.size - 1)
+    Surface(modifier = Modifier.fillMaxSize(), color = BG_BOTTOM) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(listOf(BG_TOP, BG_MID, BG_BOTTOM))
+                )
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                AppHeader(state, onRole, onNewSession, onTest) { state.showSettings = !state.showSettings }
+                if (!state.connected && state.token.isBlank()) {
+                    PairLoginScreen(state, onPair, onSave)
+                } else {
+                    ChatScreen(state, onSend, onMic, onStop, onPermission, onSave)
+                }
+            }
+        }
     }
-    val accent = Color(0xFF93C5FD)
+}
 
-    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF101217)) {
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Nemotron Assistant",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    state.statusText,
-                    color = if (state.connected) Color(0xFF6EE7B7) else Color(0xFFFCA5A5),
-                    style = MaterialTheme.typography.labelSmall
-                )
+@Composable
+private fun AppHeader(
+    state: AssistantState,
+    onRole: () -> Unit,
+    onNewSession: () -> Unit,
+    onTest: () -> Unit,
+    onSettings: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(LOGO_GRADIENT),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
             }
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(onClick = onRole) { Text("Set as assistant", color = accent) }
-                TextButton(onClick = onNewSession) { Text("New", color = accent) }
-                TextButton(onClick = onTest) { Text("Test", color = accent) }
-                TextButton(onClick = { state.showSettings = !state.showSettings }) {
-                    Text("Settings", color = accent)
+            Spacer(Modifier.size(9.dp))
+            Text(
+                text = state.modelLabel,
+                color = Color(0xFFF8FAFC),
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                modifier = Modifier.weight(1f)
+            )
+            val pillColor = when (state.statusText) {
+                "Ready" -> Color(0xFF10B981)
+                "Working" -> AMBER
+                "Error" -> RED
+                else -> Color(0xFFF59E0B)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(pillColor.copy(alpha = 0.16f))
+                    .border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(state.statusText, color = pillColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onRole) { Text("ASSISTANT", color = ACCENT, fontSize = 10.sp) }
+            TextButton(onClick = onNewSession) { Text("NEW", color = ACCENT, fontSize = 10.sp) }
+            TextButton(onClick = onTest) { Text("TEST", color = ACCENT, fontSize = 10.sp) }
+            TextButton(onClick = onSettings) { Text("SETTINGS", color = ACCENT, fontSize = 10.sp) }
+        }
+    }
+}
+
+@Composable
+private fun PairLoginScreen(state: AssistantState, onPair: (String) -> Unit, onSave: (String, String, Boolean) -> Unit) {
+    var pair by remember { mutableStateOf(state.pairLink) }
+    var url by remember { mutableStateOf(state.serverUrl.ifBlank { "http://127.0.0.1:4096" }) }
+    var tok by remember { mutableStateOf(state.token) }
+    var speak by remember { mutableStateOf(state.speakingEnabled) }
+    var advanced by remember { mutableStateOf(state.showAdvanced) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(LOGO_GRADIENT),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Connect with one link", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "No server URL or token to type. Run opencode pair in Termux, then paste the link it prints.",
+            color = MUTED, fontSize = 12.sp, lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(16.dp))
+        StepLine("1", "Open Termux and run opencode pair")
+        Spacer(Modifier.height(7.dp))
+        StepLine("2", "Copy the printed link or scan its QR")
+        Spacer(Modifier.height(7.dp))
+        StepLine("3", "Paste below and tap Connect")
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = pair,
+            onValueChange = { pair = it },
+            label = { Text("Paste the opencode pair link", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BLUE_GRADIENT)
+                .clickable { onPair(pair) }
+                .padding(vertical = 13.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("Connect", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = { advanced = !advanced }) {
+            Text(
+                if (advanced) "Hide manual setup" else "Advanced: manual URL + token",
+                color = MUTED, fontSize = 11.sp
+            )
+        }
+        if (advanced) {
+            OutlinedTextField(
+                value = url, onValueChange = { url = it },
+                label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = tok, onValueChange = { tok = it },
+                label = { Text("Token") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Speak replies aloud", color = Color(0xFFCBD5E1), modifier = Modifier.weight(1f), fontSize = 12.sp)
+                Switch(checked = speak, onCheckedChange = { speak = it })
+            }
+            Button(onClick = { onSave(url, tok, speak) }) { Text("Save & connect") }
+        }
+        if (state.chat.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(state.chat.last().text, color = if (state.chat.last().text.startsWith("Pair failed")) RED else MUTED, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun StepLine(num: String, text: String) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Box(
+            modifier = Modifier
+                .size(19.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF1E3A8A)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(num, color = Color(0xFFBFDBFE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(text, color = Color(0xFFCBD5E1), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ChatScreen(
+    state: AssistantState,
+    onSend: (String) -> Unit,
+    onMic: () -> Unit,
+    onStop: () -> Unit,
+    onPermission: (String, String) -> Unit,
+    onSave: (String, String, Boolean) -> Unit
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(
+        state.chat.size, state.tasks.size, state.answer.length,
+        state.pendingPermission, state.listening, state.statusText, state.showSettings
+    ) {
+        val count = state.chat.size +
+            (if (state.listening) 1 else 0) +
+            (if (state.tasks.isNotEmpty() || state.statusText == "Working") 1 else 0) +
+            (if (state.answer.isNotBlank()) 1 else 0) +
+            (if (state.pendingPermission != null) 1 else 0) +
+            (if (state.showSettings) 1 else 0)
+        if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(state.chat) { item ->
+                when (item.kind) {
+                    ChatKind.USER -> Bubble(item.text, user = true)
+                    ChatKind.AI -> Bubble(item.text, user = false)
+                    ChatKind.INFO -> Text(
+                        item.text, color = MUTED, fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
             }
-
-            if (state.showSettings) {
-                var url by remember { mutableStateOf(state.serverUrl) }
-                var tok by remember { mutableStateOf(state.token) }
-                var speak by remember { mutableStateOf(state.speakingEnabled) }
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = { Text("Server URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = tok,
-                        onValueChange = { tok = it },
-                        label = { Text("Token (from opencode pair)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Speak replies aloud", color = Color(0xFFD1D5DB), modifier = Modifier.weight(1f))
-                        Switch(checked = speak, onCheckedChange = { speak = it })
-                    }
-                    Button(onClick = { onSave(url, tok, speak) }) { Text("Save & connect") }
-                }
+            if (state.listening) {
+                item { ListeningOrb() }
             }
-
+            if (state.tasks.isNotEmpty() || state.statusText == "Working") {
+                item { TasksCard(state.tasks) }
+            }
+            if (state.answer.isNotBlank()) {
+                item { Bubble(state.answer, user = false) }
+            }
             val pending = state.pendingPermission
             if (pending != null) {
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text("Permission needed", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.labelLarge)
-                    Text(pending.second, color = Color(0xFFE5E7EB), style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onPermission(pending.first, "once") }) { Text("Allow once") }
-                        Button(onClick = { onPermission(pending.first, "always") }) { Text("Always") }
-                        TextButton(onClick = { onPermission(pending.first, "reject") }) {
-                            Text("Reject", color = Color(0xFFFCA5A5))
-                        }
-                    }
+                item { PermissionCard(pending.second, onPermission, pending.first) }
+            }
+            if (state.showSettings) {
+                item {
+                    SettingsCard(state, onSave) { state.showSettings = false }
                 }
             }
+        }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 6.dp)
-            ) {
-                items(state.timeline) { item ->
-                    val color = when (item.kind) {
-                        TimelineItem.Kind.ERROR -> Color(0xFFFCA5A5)
-                        TimelineItem.Kind.TOOL -> Color(0xFFFCD34D)
-                        TimelineItem.Kind.TEXT -> Color(0xFFE5E7EB)
-                        TimelineItem.Kind.INFO -> Color(0xFF9CA3AF)
-                    }
-                    Text(
-                        "${item.time}  [${item.label}]  ${item.detail}",
-                        color = color,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                }
-            }
-
-            if (state.answer.isNotBlank()) {
-                Text(
-                    state.answer,
-                    color = Color(0xFFE5E7EB),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = state.draft,
-                    onValueChange = { state.draft = it },
-                    label = { Text("Ask Nemotron...") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(onClick = onMic, enabled = !state.listening) {
-                    Text(if (state.listening) "..." else "Mic")
-                }
-                Button(onClick = { onSend(state.draft) }) { Text("Send") }
-                if (state.statusText == "Working") {
-                    TextButton(onClick = onStop) { Text("Stop", color = Color(0xFFFCA5A5)) }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Messages go to your Termux OpenCode server and then to NVIDIA NIM.",
-                color = Color(0xFF6B7280),
-                style = MaterialTheme.typography.labelSmall
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            OutlinedTextField(
+                value = state.draft,
+                onValueChange = { state.draft = it },
+                label = { Text("Ask Nemotron…", fontSize = 11.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.weight(1f)
             )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(BLUE_GRADIENT)
+                    .clickable { onMic() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (state.listening) "…" else "MIC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            if (state.statusText == "Working") {
+                TextButton(onClick = onStop) { Text("STOP", color = RED, fontSize = 10.sp) }
+            }
+        }
+        Text(
+            "Messages go to your Termux OpenCode server and then to NVIDIA NIM.",
+            color = Color(0xFF6B7280), fontSize = 10.sp,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun Bubble(text: String, user: Boolean) {
+    val shape = if (user) RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .clip(shape)
+                .then(
+                    if (user) Modifier.background(BLUE_GRADIENT)
+                    else Modifier.background(SURFACE).border(1.dp, BORDER, shape)
+                )
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+            Text(text, color = Color(0xFFF8FAFC), fontSize = 13.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun ListeningOrb() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF3B82F6).copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier.size(42.dp).clip(CircleShape).background(LOGO_GRADIENT),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("MIC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Column {
+            Text("Listening…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("Say your command", color = ACCENT, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun TasksCard(tasks: List<TaskLine>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF131C2B))
+            .border(1.dp, Color(0xFF263854), RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (tasks.any { !it.done }) AMBER else GREEN)
+            )
+            Text("Agent tasks · live", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(5.dp))
+        for (t in tasks) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (t.failed) RED else if (t.done) GREEN else AMBER)
+                )
+                Text(t.label, color = Color(0xFFCBD5E1), fontSize = 11.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCard(text: String, onPermission: (String, String) -> Unit, requestId: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF221C14))
+            .border(1.dp, Color(0xFF6B4E1F), RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+    ) {
+        Text("Permission needed", color = AMBER, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(text, color = Color(0xFFE5E7EB), fontSize = 11.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Allow once", primary = true) { onPermission(requestId, "once") }
+            Chip("Always", primary = false) { onPermission(requestId, "always") }
+            Chip("Reject", primary = false) { onPermission(requestId, "reject") }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, primary: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .then(if (primary) Modifier.background(BLUE_GRADIENT) else Modifier.background(Color(0xFFFFFFFF).copy(alpha = 0.08f)))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(label, color = if (primary) Color.White else Color(0xFFE5E7EB), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SettingsCard(state: AssistantState, onSave: (String, String, Boolean) -> Unit, onClose: () -> Unit) {
+    var url by remember { mutableStateOf(state.serverUrl) }
+    var tok by remember { mutableStateOf(state.token) }
+    var speak by remember { mutableStateOf(state.speakingEnabled) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SURFACE)
+            .border(1.dp, BORDER, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+    ) {
+        Text("Manual connection", color = ACCENT, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = tok, onValueChange = { tok = it },
+            label = { Text("Token") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Speak replies aloud", color = Color(0xFFCBD5E1), fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = speak, onCheckedChange = { speak = it })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onSave(url, tok, speak); onClose() }) { Text("Save & connect") }
+            TextButton(onClick = onClose) { Text("Close", color = MUTED) }
         }
     }
 }
