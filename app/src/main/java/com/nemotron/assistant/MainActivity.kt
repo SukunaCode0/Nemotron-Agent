@@ -312,7 +312,7 @@ class MainActivity : ComponentActivity() {
         streamJob = lifecycleScope.launch {
             while (isActive) {
                 try {
-                    c.subscribe(EVENT_TYPES) { ev -> handleEvent(ev) }
+                    c.subscribe { ev -> handleEvent(ev) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -338,6 +338,9 @@ class MainActivity : ComponentActivity() {
                 state.connected = false
                 state.statusText = "Offline"
                 addInfo("Connection failed: ${e.message?.take(140)}")
+                if (e.message.orEmpty().contains("401")) {
+                    addInfo("Token rejected. Run 'opencode pair' in Termux and paste the fresh link.")
+                }
             }
         }
     }
@@ -588,21 +591,6 @@ class MainActivity : ComponentActivity() {
         speech?.startListening(intent)
     }
 
-    companion object {
-        private val EVENT_TYPES = listOf(
-            "server.connected",
-            "session.step.started",
-            "session.tool.called",
-            "session.tool.progress",
-            "session.tool.success",
-            "session.tool.failed",
-            "session.text.delta",
-            "permission.asked",
-            "session.status",
-            "session.idle",
-            "session.execution.failed"
-        )
-    }
 }
 
 @Composable
