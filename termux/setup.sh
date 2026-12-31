@@ -24,7 +24,10 @@ opencode --version || true
 echo "[3/6] NVIDIA API key..."
 CONFIG_DIR="$HOME/.config/opencode"
 mkdir -p "$CONFIG_DIR/agents"
-if ! grep -q '^export NVIDIA_API_KEY=' "$HOME/.bashrc" 2>/dev/null; then
+NVKEY_FILE="$CONFIG_DIR/nvidia.key"
+if [ -f "$NVKEY_FILE" ]; then
+  NVIDIA_API_KEY="$(cat "$NVKEY_FILE")"
+else
   echo "Get a key at https://build.nvidia.com (NVIDIA_API_KEY, starts with nvapi-)."
   printf 'Paste your NVIDIA API key: '
   read -r -s NVKEY
@@ -33,14 +36,17 @@ if ! grep -q '^export NVIDIA_API_KEY=' "$HOME/.bashrc" 2>/dev/null; then
     echo "Error: no key entered." >&2
     exit 1
   fi
-  printf '\nexport NVIDIA_API_KEY=%q\n' "$NVKEY" >> "$HOME/.bashrc"
-  chmod 600 "$HOME/.bashrc"
+  printf '%s\n' "$NVKEY" > "$NVKEY_FILE"
+  chmod 600 "$NVKEY_FILE"
+  if ! grep -q '^export NVIDIA_API_KEY=' "$HOME/.bashrc" 2>/dev/null; then
+    printf '\nexport NVIDIA_API_KEY=%q\n' "$NVKEY" >> "$HOME/.bashrc"
+  fi
   unset NVKEY
 fi
-# shellcheck disable=SC1091
-source "$HOME/.bashrc"
+NVIDIA_API_KEY="$(cat "$NVKEY_FILE")"
+export NVIDIA_API_KEY
 if [ -z "${NVIDIA_API_KEY:-}" ]; then
-  echo "Error: NVIDIA_API_KEY is not set. Add 'export NVIDIA_API_KEY=nvapi-...' to ~/.bashrc" >&2
+  echo "Error: NVIDIA_API_KEY is not set. Re-run setup and enter your key." >&2
   exit 1
 fi
 
@@ -100,7 +106,11 @@ echo "[6/6] Done."
 IP="$(getprop dhcp.wlan0.ipaddress 2>/dev/null | tr ' ' '\n' | head -n1 || true)"
 echo
 echo "Android app settings:"
-echo "  Server URL : http://127.0.0.1:4096   (same phone; or http://$IP:4096 from another device)"
+if [ -n "$IP" ]; then
+  echo "  Server URL : http://127.0.0.1:4096   (same phone; or http://$IP:4096 from another device)"
+else
+  echo "  Server URL : http://127.0.0.1:4096   (same phone)"
+fi
 echo "  Token      : $PASS"
 echo
 echo "Optional: run 'opencode pair' to get a one-time QR pairing link instead."
