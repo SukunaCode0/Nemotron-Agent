@@ -58,9 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -71,6 +73,7 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 private val BG_TOP = Color(0xFF1B2A47)
 private val BG_MID = Color(0xFF0E121A)
@@ -117,6 +120,12 @@ class MainActivity : ComponentActivity() {
     private var streamJob: Job? = null
     private var apiJob: Job? = null
     private var autoListen = false
+    private var activeClient: OpenCodeClient? = null
+    private var activeClientKey = ""
+    private val pairHttp = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -178,6 +187,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         streamJob?.cancel()
         apiJob?.cancel()
+        activeClient?.close()
+        activeClient = null
+        pairHttp.dispatcher.executorService.shutdown()
         speech?.destroy()
         tts?.shutdown()
         super.onDestroy()
@@ -185,12 +197,29 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action
-        if (action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_ASSIST) {
-            startListening()
+        if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
+            if (state.token.isNotBlank()) startListening()
         }
     }
 
-    private fun client(): OpenCodeClient = OpenCodeClient(state.serverUrl, state.token)
+    private fun client(): OpenCodeClient {
+        val url = state.serverUrl.trim()
+        val key = url + "\n" + state.token.trim()
+        if (activeClient == null || activeClientKey != key) {
+            activeClient?.close()
+            activeClient = OpenCodeClient(url, state.token.trim())
+            activeClientKey = key
+        }
+        return activeClient!!
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        var u = raw.trim().trimEnd('/')
+        if (u.isNotEmpty() && !u.startsWith("http://") && !u.startsWith("https://")) {
+            u = "http://$u"
+        }
+        return u
+    }
 
     private fun addInfo(text: String) {
         state.chat = (state.chat + ChatItem(ChatKind.INFO, text)).takeLast(80)
@@ -215,7 +244,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun exchangePairCode(baseUrl: String, code: String): String = withContext(Dispatchers.IO) {
         val url = (baseUrl.trimEnd('/') + "/auth/connect/" + Uri.encode(code)).toHttpUrl()
         val req = Request.Builder().url(url).header("Accept", "application/json").get().build()
-        OkHttpClient().newCall(req).execute().use { resp ->
+        pairHttp.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("Pairing rejected (HTTP ${resp.code}): ${body.take(160)}")
@@ -254,7 +283,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveSettings(url: String, tok: String, speak: Boolean) {
-        state.serverUrl = url.trim()
+        state.serverUrl = normalizeUrl(url)
         state.token = tok.trim()
         state.speakingEnabled = speak
         state.sessionId = ""
@@ -264,7 +293,7 @@ class MainActivity : ComponentActivity() {
             .putString("sessionId", "")
             .putBoolean("tts", speak)
             .apply()
-        addInfo("Saved server URL and token.")
+        addInfo("Saved connection settings.")
         reconnect()
     }
 
@@ -281,16 +310,20 @@ class MainActivity : ComponentActivity() {
             return
         }
         streamJob = lifecycleScope.launch {
-            while (true) {
+            while (isActive) {
                 try {
                     c.subscribe(EVENT_TYPES) { ev -> handleEvent(ev) }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     state.connected = false
                     state.statusText = "Reconnecting"
                     delay(1500)
                     continue
                 }
-                break
+                state.connected = false
+                state.statusText = "Reconnecting"
+                delay(1500)
             }
         }
         apiJob = lifecycleScope.launch {
@@ -298,11 +331,9 @@ class MainActivity : ComponentActivity() {
                 c.info()
                 state.connected = true
                 state.statusText = "Ready"
-                if (state.sessionId.isBlank()) {
-                    val s = c.createSession("Voice Assistant")
-                    state.sessionId = s.optString("id")
-                    prefs.edit().putString("sessionId", state.sessionId).apply()
-                }
+                ensureSession(c)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 state.connected = false
                 state.statusText = "Offline"
@@ -311,14 +342,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun upsertTask(id: String, done: Boolean, failed: Boolean, label: String) {
+    private suspend fun ensureSession(c: OpenCodeClient) {
+        if (state.sessionId.isNotBlank()) return
+        val s = c.createSession("Voice Assistant")
+        val id = s.optString("id")
+        if (id.isNotBlank()) {
+            state.sessionId = id
+            prefs.edit().putString("sessionId", id).apply()
+        }
+    }
+
+    private fun upsertTask(id: String, done: Boolean, failed: Boolean, label: String? = null) {
+        if (id.isBlank()) return
         val idx = state.tasks.indexOfFirst { it.id == id }
         state.tasks = if (idx >= 0) {
             state.tasks.mapIndexed { i, t ->
-                if (i == idx) t.copy(done = done, failed = failed, label = label) else t
+                if (i == idx) t.copy(
+                    done = done || t.done,
+                    failed = failed || t.failed,
+                    label = if (label.isNullOrBlank()) t.label else label
+                ) else t
             }
         } else {
-            (state.tasks + TaskLine(id, done, failed, label)).takeLast(6)
+            (state.tasks + TaskLine(id, done, failed, label ?: "working")).takeLast(8)
         }
     }
 
@@ -339,20 +385,26 @@ class MainActivity : ComponentActivity() {
             }
             "session.tool.called" -> {
                 val input = data.optJSONObject("input")
-                val toolName = input?.optString("tool").orEmpty().ifBlank { data.optString("id") }
+                val candidates = listOf(
+                    data.optString("tool"),
+                    input?.optString("tool").orEmpty(),
+                    data.optString("name"),
+                    input?.optString("name").orEmpty(),
+                    data.optString("id")
+                )
+                val toolName = candidates.firstOrNull { it.isNotBlank() } ?: "tool"
                 val args = input?.toString()?.take(90).orEmpty()
                 val id = data.optString("id")
                 upsertTask(id, false, false, (toolName + " " + args).trim())
             }
             "session.tool.progress" -> {
-                val meta = data.optJSONObject("metadata")
-                upsertTask(data.optString("id"), false, false, (meta?.toString() ?: "working").take(90))
+                upsertTask(data.optString("id"), false, false)
             }
-            "session.tool.success" -> upsertTask(data.optString("id"), true, false, "done")
-            "session.tool.failed" -> upsertTask(
-                data.optString("id"), true, true,
-                data.optJSONObject("error")?.toString()?.take(100) ?: "failed"
-            )
+            "session.tool.success" -> upsertTask(data.optString("id"), true, false)
+            "session.tool.failed" -> {
+                upsertTask(data.optString("id"), true, true)
+                addInfo("Tool failed: ${data.optJSONObject("error")?.toString()?.take(140) ?: "unknown error"}")
+            }
             "session.text.delta" -> {
                 val delta = data.optString("delta")
                 if (delta.isNotEmpty()) state.answer += delta
@@ -367,16 +419,9 @@ class MainActivity : ComponentActivity() {
             "session.status" -> {
                 val st = data.optJSONObject("status")?.optString("type") ?: ""
                 if (st == "busy") state.statusText = "Working"
+                if (st == "idle") finishAnswer()
             }
-            "session.idle" -> {
-                state.statusText = "Ready"
-                val reply = state.answer.trim()
-                if (reply.isNotEmpty()) {
-                    state.chat = (state.chat + ChatItem(ChatKind.AI, reply)).takeLast(80)
-                    speak(reply)
-                    state.answer = ""
-                }
-            }
+            "session.idle" -> finishAnswer()
             "session.execution.failed" -> {
                 state.statusText = "Error"
                 addInfo("Execution failed: ${data.toString().take(160)}")
@@ -384,9 +429,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun finishAnswer() {
+        state.statusText = "Ready"
+        state.pendingPermission = null
+        val reply = state.answer.trim()
+        if (reply.isNotEmpty()) {
+            state.chat = (state.chat + ChatItem(ChatKind.AI, reply)).takeLast(80)
+            speak(reply)
+            state.answer = ""
+        }
+    }
+
     private fun speak(text: String) {
         if (state.speakingEnabled && tts != null) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant")
+            try {
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant")
+            } catch (e: Exception) {
+                addInfo("Speech playback failed: ${e.message?.take(120) ?: "unknown error"}")
+            }
         }
     }
 
@@ -405,12 +465,17 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val c = client()
-                if (state.sessionId.isBlank()) {
-                    val s = c.createSession("Voice Assistant")
-                    state.sessionId = s.optString("id")
-                    prefs.edit().putString("sessionId", state.sessionId).apply()
+                ensureSession(c)
+                try {
+                    c.sendPrompt(state.sessionId, text)
+                } catch (e: IOException) {
+                    if (!e.message.orEmpty().contains("404")) throw e
+                    state.sessionId = ""
+                    ensureSession(c)
+                    c.sendPrompt(state.sessionId, text)
                 }
-                c.sendPrompt(state.sessionId, text)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 state.statusText = "Error"
                 addInfo("Send failed: ${e.message?.take(160)}")
@@ -425,6 +490,8 @@ class MainActivity : ComponentActivity() {
                 client().interrupt(state.sessionId)
                 state.statusText = "Ready"
                 addInfo("Stopped current run.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 addInfo("Stop failed: ${e.message?.take(160)}")
             }
@@ -448,6 +515,8 @@ class MainActivity : ComponentActivity() {
             try {
                 client().replyPermission(state.sessionId, requestId, decision)
                 addInfo("Permission: $decision")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 addInfo("Permission reply failed: ${e.message?.take(160)}")
             }
@@ -470,13 +539,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startListening() {
+        if (state.token.isBlank()) {
+            addInfo("Connect with your pair link first.")
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
             autoListen = true
-            permissionLauncher.launch(
-                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
-            )
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             return
         }
         if (state.listening) return
