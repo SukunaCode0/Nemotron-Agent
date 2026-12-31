@@ -1,12 +1,12 @@
 package com.nemotron.assistant
 
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,11 +31,18 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
 
     private fun endpoint(path: String): String = baseUrl.trimEnd('/') + path
 
+    // OpenCode V2 authenticates with HTTP Basic: username "opencode" and password
+    // equal to the service password or the session token issued by /auth/connect/:code.
+    private fun authHeader(): String {
+        val raw = "opencode:$token".toByteArray(Charsets.UTF_8)
+        return "Basic " + Base64.encodeToString(raw, Base64.NO_WRAP)
+    }
+
     private fun build(method: String, path: String, json: String? = null): Request {
         val body = json?.toRequestBody("application/json; charset=utf-8".toMediaType())
         val b = Request.Builder()
             .url(endpoint(path))
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", authHeader())
             .header("Accept", "application/json")
         return when (method) {
             "GET" -> b.get()
@@ -76,13 +83,11 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
         execute(build("POST", "/api/session/$sessionId/interrupt"))
     }
 
-    suspend fun subscribe(types: List<String>, onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
-        val url = endpoint("/api/event").toHttpUrl().newBuilder()
-            .addQueryParameter("types", types.joinToString(","))
-            .build()
+    suspend fun subscribe(onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
+        val url = endpoint("/api/event").toHttpUrl()
         val req = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", authHeader())
             .header("Accept", "text/event-stream")
             .get()
             .build()
