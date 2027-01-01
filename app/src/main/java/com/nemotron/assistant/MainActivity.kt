@@ -202,6 +202,7 @@ class MainActivity : ComponentActivity() {
     private var autoListen = false
     private var activeClient: OpenCodeClient? = null
     private var activeClientKey = ""
+    private var tunnelUrl = ""
     private val pairHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -226,6 +227,7 @@ class MainActivity : ComponentActivity() {
         state.serverUrl = prefs.getString("serverUrl", "") ?: ""
         state.token = prefs.getString("token", "") ?: ""
         state.sessionId = prefs.getString("sessionId", "") ?: ""
+        tunnelUrl = prefs.getString("tunnelUrl", "") ?: ""
         setContent {
             val colors = darkColorScheme(
                 primary = Color(0xFF3B82F6),
@@ -471,8 +473,10 @@ class MainActivity : ComponentActivity() {
                 state.token = tok
                 state.sessionId = ""
                 state.pairLink = ""
+                tunnelUrl = base
                 prefs.edit()
                     .putString("serverUrl", chosen)
+                    .putString("tunnelUrl", base)
                     .putString("token", tok)
                     .putString("sessionId", "")
                     .apply()
@@ -513,20 +517,43 @@ class MainActivity : ComponentActivity() {
         withContext(Dispatchers.IO) {
             if (state.token.isBlank() || state.serverUrl == LOCAL_URL || state.serverUrl.isBlank()) return@withContext
             if (preferredServerUrl(state.serverUrl, state.token) == LOCAL_URL) {
+                val previous = state.serverUrl
                 state.serverUrl = LOCAL_URL
-                prefs.edit().putString("serverUrl", LOCAL_URL).apply()
+                tunnelUrl = previous
+                prefs.edit()
+                    .putString("serverUrl", LOCAL_URL)
+                    .putString("tunnelUrl", previous)
+                    .apply()
                 activeClient?.close()
                 activeClient = null
             }
         }
     }
 
+    private fun fallbackUrl(): String =
+        tunnelUrl.takeIf { it.isNotBlank() && it != state.serverUrl } ?: ""
+
+    private fun switchServer(url: String) {
+        if (url.isBlank() || url == state.serverUrl) return
+        streamJob?.cancel()
+        apiJob?.cancel()
+        activeClient?.close()
+        activeClient = null
+        activeClientKey = ""
+        state.serverUrl = url
+        state.connected = false
+        prefs.edit().putString("serverUrl", url).apply()
+        reconnect()
+    }
+
     private fun saveSettings(url: String, tok: String) {
         state.serverUrl = normalizeUrl(url)
         state.token = tok.trim()
         state.sessionId = ""
+        if (state.serverUrl != LOCAL_URL) tunnelUrl = state.serverUrl
         prefs.edit()
             .putString("serverUrl", state.serverUrl)
+            .putString("tunnelUrl", tunnelUrl)
             .putString("token", state.token)
             .putString("sessionId", "")
             .apply()
@@ -573,11 +600,28 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val localFailed = state.serverUrl == LOCAL_URL
+                val alt = if (localFailed) fallbackUrl() else ""
+                if (alt.isNotBlank()) {
+                    addInfo("Local Termux unreachable; falling back to your remote pair link.")
+                    switchServer(alt)
+                    return@launch
+                }
+                if (!localFailed && state.token.isNotBlank()) {
+                    val local = withContext(Dispatchers.IO) { preferredServerUrl(state.serverUrl, state.token) }
+                    if (local == LOCAL_URL) {
+                        addInfo("Local Termux is reachable again; switching back.")
+                        switchServer(LOCAL_URL)
+                        return@launch
+                    }
+                }
                 state.connected = false
                 state.statusText = "Offline"
                 addInfo("Connection failed: ${e.message?.take(140)}")
                 if (e.message.orEmpty().contains("401")) {
                     addInfo("Token rejected. Run 'opencode pair --remote' in Termux and paste the fresh link.")
+                } else if (localFailed) {
+                    addInfo("Termux OpenCode is not running. In Termux: bash ~/start-assistant.sh, or re-pair with 'opencode pair --remote --yes'.")
                 }
             }
         }
@@ -744,9 +788,19 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val localFailed = state.serverUrl == LOCAL_URL
+                val alt = if (localFailed) fallbackUrl() else ""
+                if (alt.isNotBlank()) {
+                    addInfo("Local Termux unreachable; switched to your remote pair link. Tap send again.")
+                    switchServer(alt)
+                    return@launch
+                }
                 watchJob?.cancel()
                 state.statusText = "Error"
                 addInfo("Send failed: ${e.message?.take(160)}")
+                if (localFailed) {
+                    addInfo("Termux OpenCode is not running. In Termux: bash ~/start-assistant.sh, or re-pair with 'opencode pair --remote --yes'.")
+                }
             }
         }
     }
