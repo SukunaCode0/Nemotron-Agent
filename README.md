@@ -17,7 +17,8 @@ To build locally: open `app/` in Android Studio (or `gradle assembleDebug` with 
 
 ## What the app does
 - Modern dark UI with a pair-link sign-in screen, voice orb, chat bubbles, and live "Agent tasks" card.
-- Voice input (Android SpeechRecognizer) and spoken replies (TextToSpeech, toggleable).
+- Voice input (Android SpeechRecognizer). No TTS — replies are displayed, never spoken aloud.
+- Markdown replies: headings, **bold**, *italic*, ~~strike~~, `inline code`, fenced code blocks with Copy, bullet/numbered/task lists, blockquotes, tables, horizontal rules, and clickable links.
 - Text input and editable prompt fallback.
 - Live timeline of agent steps described in plain English ("Reading notes.md", "Running ...") from `/api/event` SSE, plus short plain-language narration from the agent itself.
 - Approve / always allow / reject tool permission requests from the phone.
