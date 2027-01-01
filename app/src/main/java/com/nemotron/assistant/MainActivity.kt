@@ -198,6 +198,8 @@ class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private var streamJob: Job? = null
     private var apiJob: Job? = null
+    private var watchJob: Job? = null
+    private var lastEventMs = 0L
     private var autoListen = false
     private var activeClient: OpenCodeClient? = null
     private var activeClientKey = ""
@@ -275,6 +277,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         streamJob?.cancel()
         apiJob?.cancel()
+        watchJob?.cancel()
         activeClient?.close()
         activeClient = null
         pairHttp.dispatcher.executorService.shutdown()
@@ -585,6 +588,7 @@ class MainActivity : ComponentActivity() {
         val data = ev.optJSONObject("data") ?: return
         val sid = data.optString("sessionID")
         if (sid.isNotEmpty() && state.sessionId.isNotEmpty() && sid != state.sessionId) return
+        lastEventMs = System.currentTimeMillis()
         when (type) {
             "session.step.started" -> {
                 val model = data.optString("model")
@@ -623,19 +627,25 @@ class MainActivity : ComponentActivity() {
                 state.pendingPermission = id to ("$action on ${resText.take(140)}")
             }
             "session.status" -> {
-                val st = data.optJSONObject("status")?.optString("type") ?: ""
+                val st = data.optJSONObject("status")?.optString("type")
+                    ?: data.optString("type")
                 if (st == "busy") state.statusText = "Working"
                 if (st == "idle") finishAnswer()
             }
             "session.idle" -> finishAnswer()
+            "session.execution.succeeded" -> finishAnswer()
+            "session.execution.interrupted" -> finishAnswer()
             "session.execution.failed" -> {
                 state.statusText = "Error"
                 addInfo("Execution failed: ${data.toString().take(160)}")
+                finishAnswer()
             }
         }
     }
 
     private fun finishAnswer() {
+        watchJob?.cancel()
+        watchJob = null
         state.statusText = "Ready"
         state.pendingPermission = null
         val reply = state.answer.trim()
@@ -663,11 +673,32 @@ class MainActivity : ComponentActivity() {
             addInfo("Connect with your pair link first.")
             return
         }
+        // Keep the previous reply in the conversation instead of losing it when a new
+        // message is sent before the idle event arrived.
+        val previous = state.answer.trim()
+        if (previous.isNotEmpty()) {
+            state.chat = (state.chat + ChatItem(ChatKind.AI, previous)).takeLast(80)
+        }
+        watchJob?.cancel()
         state.draft = ""
         state.answer = ""
         state.tasks = emptyList()
         state.statusText = "Working"
+        lastEventMs = System.currentTimeMillis()
         state.chat = (state.chat + ChatItem(ChatKind.USER, text)).takeLast(80)
+        // Fallback completion: if OpenCode's idle/status events are missed, end the turn
+        // after a few seconds of SSE silence so the streaming cursor and Stop button clear.
+        watchJob = lifecycleScope.launch {
+            while (isActive && state.statusText == "Working") {
+                delay(1000)
+                if (state.statusText == "Working" && state.pendingPermission == null &&
+                    System.currentTimeMillis() - lastEventMs > 3500
+                ) {
+                    finishAnswer()
+                    break
+                }
+            }
+        }
         lifecycleScope.launch {
             try {
                 val c = client()
@@ -688,6 +719,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                watchJob?.cancel()
                 state.statusText = "Error"
                 addInfo("Send failed: ${e.message?.take(160)}")
             }
@@ -696,6 +728,8 @@ class MainActivity : ComponentActivity() {
 
     private fun interrupt() {
         if (state.sessionId.isBlank()) return
+        watchJob?.cancel()
+        finishAnswer()
         lifecycleScope.launch {
             try {
                 client().interrupt(state.sessionId)
@@ -710,6 +744,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun newSession() {
+        watchJob?.cancel()
         state.sessionId = ""
         state.answer = ""
         state.tasks = emptyList()
