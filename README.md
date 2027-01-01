@@ -13,7 +13,7 @@ To build locally: open `app/` in Android Studio (or `gradle assembleDebug` with 
 2. Run `opencode pair --remote --yes` in Termux (or `opencode pair --remote` to see the consent prompt first) and copy the printed `https://…/auth/connect/…` link. This uses OpenCode's encrypted OpenTunnel to reach the server; no LAN setup needed.
 3. Open the app: on the sign-in screen, paste that link and tap **Connect**. The app exchanges the one-time code for a token and uses local `http://127.0.0.1:4096` when Termux is on this phone (otherwise the tunnel URL). Manual URL + token entry remains under Advanced.
 4. Open **Settings → Provider** and choose **NVIDIA NIM** / the Nemotron model. The app sets the model per session via OpenCode's API — no config file edits, helper, or service restarts.
-5. Tap the star icon to choose this app as the default assistant, then long-press Home — the full app opens directly (no Picture-in-Picture).
+5. Tap the star icon to choose this app as the default assistant, then long-press Home — the app floats as a translucent overlay over whatever app was open (dimmed background; tap outside, Back, or the X to dismiss). Opening from the launcher icon still shows the full app. No `SYSTEM_ALERT_WINDOW` permission or Picture-in-Picture is needed.
 
 ## What the app does
 - Modern dark UI with a pair-link sign-in screen, voice orb, chat bubbles, and live "Agent tasks" card.
