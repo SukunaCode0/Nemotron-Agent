@@ -403,14 +403,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun ensureSession(c: OpenCodeClient) {
-        if (state.sessionId.isNotBlank()) return
+    private suspend fun ensureSession(c: OpenCodeClient): String {
+        if (state.sessionId.isNotBlank()) return state.sessionId
         val s = c.createSession("Voice Assistant")
-        val id = s.optString("id")
+        // OpenCode V2 wraps HTTP responses as {"data": ...}.
+        val payload = s.optJSONObject("data") ?: s
+        val id = payload.optString("id").ifBlank { s.optString("id") }
         if (id.isNotBlank()) {
             state.sessionId = id
             prefs.edit().putString("sessionId", id).apply()
+        } else {
+            addInfo("Could not create session: ${s.toString().take(160)}")
         }
+        return state.sessionId
     }
 
     private fun upsertTask(id: String, done: Boolean, failed: Boolean, label: String? = null) {
@@ -526,14 +531,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val c = client()
-                ensureSession(c)
+                val sid = ensureSession(c)
+                if (sid.isBlank()) {
+                    state.statusText = "Error"
+                    return@launch
+                }
                 try {
-                    c.sendPrompt(state.sessionId, text)
+                    c.sendPrompt(sid, text)
                 } catch (e: IOException) {
                     if (!e.message.orEmpty().contains("404")) throw e
                     state.sessionId = ""
-                    ensureSession(c)
-                    c.sendPrompt(state.sessionId, text)
+                    val fresh = ensureSession(c)
+                    if (fresh.isBlank()) throw e
+                    c.sendPrompt(fresh, text)
                 }
             } catch (e: CancellationException) {
                 throw e
