@@ -83,6 +83,26 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
         execute(build("POST", "/api/session/$sessionId/interrupt"))
     }
 
+    suspend fun getConfig(url: String): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", authHeader())
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        execute(req)
+    }
+
+    suspend fun postConfig(url: String, json: String): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", authHeader())
+            .header("Accept", "application/json")
+            .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        execute(req)
+    }
+
     suspend fun subscribe(onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(endpoint("/api/event"))
