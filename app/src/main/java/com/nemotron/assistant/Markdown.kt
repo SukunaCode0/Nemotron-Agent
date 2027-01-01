@@ -124,9 +124,10 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
             continue
         }
 
-        HEADING_RE.matchEntire(line)?.let { m ->
+        val headingMatch = HEADING_RE.matchEntire(line)
+        if (headingMatch != null) {
             flushPara()
-            out.add(MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim().trimEnd('#').trim()))
+            out.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim().trimEnd('#').trim()))
             i++
             continue
         }
@@ -145,9 +146,10 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
             continue
         }
 
-        QUOTE_RE.matchEntire(line)?.let { m ->
+        val quoteMatch = QUOTE_RE.matchEntire(line)
+        if (quoteMatch != null) {
             flushPara()
-            val q = mutableListOf(m.groupValues[1])
+            val q = mutableListOf(quoteMatch.groupValues[1])
             i++
             while (i < lines.size) {
                 val next = QUOTE_RE.matchEntire(lines[i]) ?: break
@@ -158,19 +160,21 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
             continue
         }
 
-        BULLET_RE.matchEntire(line)?.let { m ->
+        val bulletMatch = BULLET_RE.matchEntire(line)
+        if (bulletMatch != null) {
             flushPara()
-            val indent = m.groupValues[1].length / 2
-            val check = if (m.groupValues[2].isEmpty()) null else m.groupValues[2].equals("x", true)
-            out.add(MdBlock.ListItem(indent, "•", m.groupValues[3], check))
+            val indent = bulletMatch.groupValues[1].length / 2
+            val check = if (bulletMatch.groupValues[2].isEmpty()) null else bulletMatch.groupValues[2].equals("x", true)
+            out.add(MdBlock.ListItem(indent, "•", bulletMatch.groupValues[3], check))
             i++
             continue
         }
 
-        NUMBER_RE.matchEntire(line)?.let { m ->
+        val numberMatch = NUMBER_RE.matchEntire(line)
+        if (numberMatch != null) {
             flushPara()
-            val indent = m.groupValues[1].length / 2
-            out.add(MdBlock.ListItem(indent, m.groupValues[2] + ".", m.groupValues[3]))
+            val indent = numberMatch.groupValues[1].length / 2
+            out.add(MdBlock.ListItem(indent, numberMatch.groupValues[2] + ".", numberMatch.groupValues[3]))
             i++
             continue
         }
