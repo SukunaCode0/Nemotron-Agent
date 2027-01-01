@@ -13,7 +13,6 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -63,7 +62,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
@@ -179,7 +177,6 @@ class AssistantState {
     var showAdvanced by mutableStateOf(false)
     var draft by mutableStateOf("")
     var answer by mutableStateOf("")
-    var speakingEnabled by mutableStateOf(true)
     var pendingPermission by mutableStateOf<Pair<String, String>?>(null)
     var chat by mutableStateOf(listOf<ChatItem>())
     var tasks by mutableStateOf(listOf<TaskLine>())
@@ -198,7 +195,6 @@ class MainActivity : ComponentActivity() {
     private val state = AssistantState()
     private val prefs by lazy { getSharedPreferences("opencode_assistant", Context.MODE_PRIVATE) }
     private var speech: SpeechRecognizer? = null
-    private var tts: TextToSpeech? = null
     private var streamJob: Job? = null
     private var apiJob: Job? = null
     private var watchJob: Job? = null
@@ -230,10 +226,6 @@ class MainActivity : ComponentActivity() {
         state.serverUrl = prefs.getString("serverUrl", "") ?: ""
         state.token = prefs.getString("token", "") ?: ""
         state.sessionId = prefs.getString("sessionId", "") ?: ""
-        state.speakingEnabled = prefs.getBoolean("tts", true)
-        tts = TextToSpeech(this) { status ->
-            if (status != TextToSpeech.SUCCESS) state.speakingEnabled = false
-        }
         setContent {
             val colors = darkColorScheme(
                 primary = Color(0xFF3B82F6),
@@ -254,7 +246,7 @@ class MainActivity : ComponentActivity() {
                     onRole = { requestAssistantRole() },
                     onTest = { reconnect() },
                     onPair = { connectWithPairLink(it) },
-                    onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
+                    onSave = { url, tok -> saveSettings(url, tok) },
                     onPermission = { id, decision -> answerPermission(id, decision) },
                     onSelectModel = { model -> selectModel(model) },
                     onRefreshModels = { refreshModels() },
@@ -288,7 +280,6 @@ class MainActivity : ComponentActivity() {
         activeClient = null
         pairHttp.dispatcher.executorService.shutdown()
         speech?.destroy()
-        tts?.shutdown()
         super.onDestroy()
     }
 
@@ -530,16 +521,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveSettings(url: String, tok: String, speak: Boolean) {
+    private fun saveSettings(url: String, tok: String) {
         state.serverUrl = normalizeUrl(url)
         state.token = tok.trim()
-        state.speakingEnabled = speak
         state.sessionId = ""
         prefs.edit()
             .putString("serverUrl", state.serverUrl)
             .putString("token", state.token)
             .putString("sessionId", "")
-            .putBoolean("tts", speak)
             .apply()
         addInfo("Saved connection settings.")
         reconnect()
@@ -698,18 +687,7 @@ class MainActivity : ComponentActivity() {
         val reply = state.answer.trim()
         if (reply.isNotEmpty()) {
             state.chat = (state.chat + ChatItem(ChatKind.AI, reply)).takeLast(80)
-            speak(reply)
             state.answer = ""
-        }
-    }
-
-    private fun speak(text: String) {
-        if (state.speakingEnabled && tts != null) {
-            try {
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant")
-            } catch (e: Exception) {
-                addInfo("Speech playback failed: ${e.message?.take(120) ?: "unknown error"}")
-            }
         }
     }
 
@@ -893,7 +871,7 @@ private fun AssistantApp(
     onRole: () -> Unit,
     onTest: () -> Unit,
     onPair: (String) -> Unit,
-    onSave: (String, String, Boolean) -> Unit,
+    onSave: (String, String) -> Unit,
     onPermission: (String, String) -> Unit,
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit,
@@ -1066,7 +1044,7 @@ private fun ChatScreen(
     onMic: () -> Unit,
     onStop: () -> Unit,
     onTest: () -> Unit,
-    onSave: (String, String, Boolean) -> Unit,
+    onSave: (String, String) -> Unit,
     onPermission: (String, String) -> Unit,
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit
@@ -1207,15 +1185,17 @@ private fun AssistantBubble(text: String, streaming: Boolean) {
                 .border(1.dp, BORDER, RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp))
                 .padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
-            Text(text, color = Color(0xFFF1F5F9), fontSize = 14.sp, lineHeight = 20.sp)
-            if (streaming) {
-                val blink by rememberInfiniteTransition(label = "cursor").animateFloat(
-                    initialValue = 0.15f, targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "blink"
-                )
-                Spacer(Modifier.height(3.dp))
-                Box(Modifier.size(width = 6.dp, height = 13.dp).clip(RoundedCornerShape(3.dp))
-                    .background(ACCENT.copy(alpha = blink)))
+            Column {
+                MarkdownText(text)
+                if (streaming) {
+                    val blink by rememberInfiniteTransition(label = "cursor").animateFloat(
+                        initialValue = 0.15f, targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "blink"
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Box(Modifier.size(width = 6.dp, height = 13.dp).clip(RoundedCornerShape(3.dp))
+                        .background(ACCENT.copy(alpha = blink)))
+                }
             }
         }
     }
@@ -1261,7 +1241,7 @@ private fun ListeningCard() {
         }
         Spacer(Modifier.height(8.dp))
         Text("Listening…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("Speak naturally, or type below", color = MUTED, fontSize = 11.sp)
+        Text("Ask anything or type below", color = MUTED, fontSize = 11.sp)
     }
 }
 
@@ -1444,12 +1424,11 @@ private fun ComposerDock(
 private fun PairLoginScreen(
     state: AssistantState,
     onPair: (String) -> Unit,
-    onSave: (String, String, Boolean) -> Unit
+    onSave: (String, String) -> Unit
 ) {
     var pair by remember { mutableStateOf(state.pairLink) }
     var url by remember { mutableStateOf(state.serverUrl.ifBlank { "http://127.0.0.1:4096" }) }
     var tok by remember { mutableStateOf(state.token) }
-    var speak by remember { mutableStateOf(state.speakingEnabled) }
     var advanced by remember { mutableStateOf(state.showAdvanced) }
 
     Column(
@@ -1509,11 +1488,7 @@ private fun PairLoginScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Speak replies aloud", color = Color(0xFFCBD5E1), modifier = Modifier.weight(1f), fontSize = 12.sp)
-                Switch(checked = speak, onCheckedChange = { speak = it })
-            }
-            Button(onClick = { onSave(url, tok, speak) }) { Text("Save & connect") }
+            Button(onClick = { onSave(url, tok) }) { Text("Save & connect") }
         }
         if (state.chat.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
@@ -1529,7 +1504,7 @@ private fun PairLoginScreen(
 @Composable
 private fun SettingsCard(
     state: AssistantState,
-    onSave: (String, String, Boolean) -> Unit,
+    onSave: (String, String) -> Unit,
     onTest: () -> Unit,
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit,
@@ -1537,7 +1512,6 @@ private fun SettingsCard(
 ) {
     var url by remember { mutableStateOf(state.serverUrl) }
     var tok by remember { mutableStateOf(state.token) }
-    var speak by remember { mutableStateOf(state.speakingEnabled) }
     LaunchedEffect(Unit) { onRefreshModels() }
     Column(
         modifier = Modifier
@@ -1634,12 +1608,8 @@ private fun SettingsCard(
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Speak replies aloud", color = Color(0xFFCBD5E1), fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Switch(checked = speak, onCheckedChange = { speak = it })
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onSave(url, tok, speak); onClose() }) { Text("Save & connect", fontSize = 11.sp) }
+            Button(onClick = { onSave(url, tok); onClose() }) { Text("Save & connect", fontSize = 11.sp) }
             TextButton(onClick = onTest) { Text("Reconnect", fontSize = 11.sp) }
         }
     }
