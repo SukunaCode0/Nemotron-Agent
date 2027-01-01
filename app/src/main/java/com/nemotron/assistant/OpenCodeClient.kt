@@ -65,8 +65,19 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
         execute(build("GET", "/api/info"))
     }
 
-    suspend fun createSession(title: String = "Voice Assistant"): JSONObject = withContext(Dispatchers.IO) {
-        execute(build("POST", "/api/session", JSONObject().put("title", title).toString()))
+    suspend fun createSession(title: String = "Voice Assistant", model: JSONObject? = null): JSONObject =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("title", title)
+            if (model != null) body.put("model", model)
+            execute(build("POST", "/api/session", body.toString()))
+        }
+
+    suspend fun switchModel(sessionId: String, model: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        execute(build("POST", "/api/session/$sessionId/model", JSONObject().put("model", model).toString()))
+    }
+
+    suspend fun listModels(): JSONObject = withContext(Dispatchers.IO) {
+        execute(build("GET", "/api/model"))
     }
 
     suspend fun sendPrompt(sessionId: String, text: String): JSONObject = withContext(Dispatchers.IO) {
@@ -81,26 +92,6 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
 
     suspend fun interrupt(sessionId: String): JSONObject = withContext(Dispatchers.IO) {
         execute(build("POST", "/api/session/$sessionId/interrupt"))
-    }
-
-    suspend fun getConfig(url: String): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", authHeader())
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        execute(req)
-    }
-
-    suspend fun postConfig(url: String, json: String): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", authHeader())
-            .header("Accept", "application/json")
-            .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        execute(req)
     }
 
     suspend fun subscribe(onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
