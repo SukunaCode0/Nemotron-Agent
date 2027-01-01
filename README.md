@@ -9,10 +9,11 @@ To build locally: open `app/` in Android Studio (or `gradle assembleDebug` with 
 
 ## One-time setup on the phone
 1. In Termux, run `bash termux/setup.sh` (sets `NVIDIA_API_KEY`, installs OpenCode V2, starts the server on port 4096).
-   You can also enter or change your NVIDIA NIM key and model later from **Settings → NVIDIA NIM** in the app; the app sends it to a local-only Termux config helper (`termux/nim-config-server.js`, 127.0.0.1:4097) which updates `~/.config/opencode/nvidia.key` and `opencode.jsonc` and restarts the OpenCode service. The key never goes to GitHub or into the chat.
-2. Run `opencode pair` in Termux and copy the printed link (e.g. `http://127.0.0.1:49374/auth/connect/...`).
-3. Open the app: on the sign-in screen, paste that link and tap **Connect**. The app derives the server URL and exchanges the one-time code for the token itself. (Manual URL + token entry is available under Advanced or Settings.)
-4. Tap the star icon to choose this app as the default assistant, then long-press Home — the full app opens directly (no Picture-in-Picture).
+   To change the NVIDIA key later, re-run `bash termux/setup.sh`. The key never goes to GitHub or into the chat.
+2. Run `opencode pair --remote --yes` in Termux (or `opencode pair --remote` to see the consent prompt first) and copy the printed `https://…/auth/connect/…` link. This uses OpenCode's encrypted OpenTunnel to reach the server; no LAN setup needed.
+3. Open the app: on the sign-in screen, paste that link and tap **Connect**. The app exchanges the one-time code for a token and uses local `http://127.0.0.1:4096` when Termux is on this phone (otherwise the tunnel URL). Manual URL + token entry remains under Advanced.
+4. Open **Settings → Provider** and choose **NVIDIA NIM** / the Nemotron model. The app sets the model per session via OpenCode's API — no config file edits, helper, or service restarts.
+5. Tap the star icon to choose this app as the default assistant, then long-press Home — the full app opens directly (no Picture-in-Picture).
 
 ## What the app does
 - Modern dark UI with a pair-link sign-in screen, voice orb, chat bubbles, and live "Agent tasks" card.
@@ -25,3 +26,5 @@ To build locally: open `app/` in Android Studio (or `gradle assembleDebug` with 
 
 ## Network
 Termux and the app run on the same phone, so `http://127.0.0.1:4096` works without any LAN access. Cleartext HTTP is enabled in the manifest for this reason; do not use the server on untrusted networks without the password/pairing token.
+
+`opencode pair --remote` enables OpenTunnel remote access on the Termux service (traffic is end-to-end encrypted, and the one-time link grants a session token). The pair link is single-use and expires; the resulting token is stored only in this app's private SharedPreferences.
