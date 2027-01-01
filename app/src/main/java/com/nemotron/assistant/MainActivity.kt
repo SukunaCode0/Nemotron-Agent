@@ -6,6 +6,7 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +14,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -184,6 +186,7 @@ class AssistantState {
     var pairLink by mutableStateOf("")
     var modelLabel by mutableStateOf("Nemotron Assistant")
     var showSettings by mutableStateOf(false)
+    var overlayMode by mutableStateOf(false)
     var nimProvider by mutableStateOf("nvidia")
     var nimModel by mutableStateOf("nvidia/nvidia/nemotron-3-ultra-550b-a55b")
     var nimModels by mutableStateOf(listOf<ModelChoice>())
@@ -223,6 +226,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyOverlayWindow(isAssistIntent(intent))
         state.serverUrl = prefs.getString("serverUrl", "") ?: ""
         state.token = prefs.getString("token", "") ?: ""
         state.sessionId = prefs.getString("sessionId", "") ?: ""
@@ -253,7 +257,8 @@ class MainActivity : ComponentActivity() {
                     onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
                     onPermission = { id, decision -> answerPermission(id, decision) },
                     onSelectModel = { model -> selectModel(model) },
-                    onRefreshModels = { refreshModels() }
+                    onRefreshModels = { refreshModels() },
+                    onDismiss = { dismissOverlay() }
                 )
             }
         }
@@ -271,6 +276,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyOverlayWindow(isAssistIntent(intent))
         handleIntent(intent)
     }
 
@@ -286,9 +292,50 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun isAssistIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == Intent.ACTION_ASSIST ||
+            action == "android.intent.action.VOICE_ASSIST" ||
+            action == "android.intent.action.VOICE_COMMAND"
+    }
+
+    // Home-hold launches use the translucent overlay theme and show the app as a
+    // rounded sheet over whatever was open. Opening from the launcher icon stays full screen.
+    @Suppress("DEPRECATION")
+    private fun applyOverlayWindow(overlay: Boolean) {
+        state.overlayMode = overlay
+        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        if (overlay) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            )
+            window.setDimAmount(0.62f)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(0f)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun dismissOverlay() {
+        hideKeyboard()
+        finish()
+        overridePendingTransition(0, 0)
+    }
+
+    private fun hideKeyboard() {
+        try {
+            val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        } catch (e: Exception) {
+        }
+    }
+
     private fun handleIntent(intent: Intent?) {
-        val action = intent?.action
-        if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
+        if (isAssistIntent(intent)) {
+            applyOverlayWindow(true)
             if (state.token.isNotBlank()) startListening()
         }
     }
@@ -849,14 +896,39 @@ private fun AssistantApp(
     onSave: (String, String, Boolean) -> Unit,
     onPermission: (String, String) -> Unit,
     onSelectModel: (String) -> Unit,
-    onRefreshModels: () -> Unit
+    onRefreshModels: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    Surface(modifier = Modifier.fillMaxSize(), color = BG_BOTTOM) {
+    val sheetModifier = if (state.overlayMode) {
+        Modifier
+            .fillMaxSize()
+            .padding(start = 8.dp, end = 8.dp, top = 52.dp)
+            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+    } else {
+        Modifier.fillMaxSize()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (state.overlayMode) Modifier.clickable(onClick = onDismiss) else Modifier)
+    ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
+            modifier = sheetModifier
                 .background(Brush.verticalGradient(listOf(BG_TOP, BG_MID, BG_BOTTOM)))
+                .then(if (state.overlayMode) Modifier.clickable { } else Modifier)
         ) {
+            if (state.overlayMode) {
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier.size(width = 38.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.28f))
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .offset(x = (-90).dp, y = (-100).dp)
@@ -869,7 +941,10 @@ private fun AssistantApp(
                     )
             )
             Column(modifier = Modifier.fillMaxSize()) {
-                AppHeader(state, onRole, onNewSession) { state.showSettings = !state.showSettings }
+                AppHeader(state, onRole, onNewSession,
+                    { state.showSettings = !state.showSettings },
+                    onDismiss
+                )
                 if (!state.connected && state.token.isBlank()) {
                     PairLoginScreen(state, onPair, onSave)
                 } else {
@@ -888,7 +963,8 @@ private fun AppHeader(
     state: AssistantState,
     onRole: () -> Unit,
     onNewSession: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onDismiss: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -932,6 +1008,11 @@ private fun AppHeader(
             }
             IconButton(onClick = onSettings) {
                 Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ACCENT, modifier = Modifier.size(20.dp))
+            }
+            if (state.overlayMode) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MUTED, modifier = Modifier.size(20.dp))
+                }
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER.copy(alpha = 0.5f)))
