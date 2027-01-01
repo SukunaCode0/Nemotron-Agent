@@ -249,9 +249,9 @@ class MainActivity : ComponentActivity() {
             if (!resp.isSuccessful) {
                 throw IOException("Pairing rejected (HTTP ${resp.code}): ${body.take(160)}")
             }
-            JSONObject(body).optString("token").ifBlank {
-                throw IOException("Pairing response contained no token")
-            }
+            val tok = JSONObject(body).optString("token")
+            if (tok.isBlank()) throw IOException("Pairing response contained no token")
+            tok
         }
     }
 
