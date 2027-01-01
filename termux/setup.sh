@@ -3,6 +3,7 @@
 # Run with: bash setup.sh
 
 set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== OpenCode V2 + NVIDIA NIM assistant setup (Termux) ==="
 
@@ -70,6 +71,9 @@ mode: primary
 You are a voice-first personal assistant running on the user's Android phone via Termux.
 
 - Keep spoken replies short (1-3 sentences) unless the user asks for detail.
+- Before using any tool, narrate one short plain-language sentence about what you
+  are about to do (for example, "Checking the files in Termux…"). Never show raw
+  tool names, JSON parameters, or internal command syntax in your spoken replies.
 - When a request needs tools (files, shell, commands), actually use them and briefly state what you are doing.
 - Before destructive commands, explain what you are about to do and wait for approval.
 - When you finish, state the result plainly so it can be read aloud.
@@ -94,16 +98,27 @@ cat > "$ENVFILE" <<EOF
 # Keep this file private — it contains the OpenCode server token
 OPENCODE_SERVER_URL=http://127.0.0.1:4096
 OPENCODE_TOKEN=$PASS
+export NVIDIA_API_KEY='$NVIDIA_API_KEY'
 EOF
 chmod 600 "$ENVFILE"
 
-cat > "$HOME/start-assistant.sh" <<'SH'
+pkill -f 'nim-config-server.js' 2>/dev/null || true
+if [ -f "$DIR/nim-config-server.js" ]; then
+  nohup node "$DIR/nim-config-server.js" >/dev/null 2>&1 &
+fi
+
+HELPER="$DIR/nim-config-server.js"
+cat > "$HOME/start-assistant.sh" <<SH
 #!/data/data/com.termux/files/usr/bin/bash
 termux-wake-lock || true
 # shellcheck disable=SC1091
-source "$HOME/opencode-assistant.env"
+source "\$HOME/opencode-assistant.env"
 opencode service start || true
-echo "OpenCode ready at $OPENCODE_SERVER_URL"
+pkill -f 'nim-config-server.js' 2>/dev/null || true
+if [ -f "$HELPER" ]; then
+  nohup node "$HELPER" >/dev/null 2>&1 &
+fi
+echo "OpenCode ready at \$OPENCODE_SERVER_URL"
 echo "Run 'opencode pair' for a fresh pairing QR/token."
 SH
 chmod +x "$HOME/start-assistant.sh"
