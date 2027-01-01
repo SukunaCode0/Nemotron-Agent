@@ -1,16 +1,13 @@
 package com.nemotron.assistant
 
 import android.Manifest
-import android.app.PictureInPictureParams
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Rational
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -18,6 +15,11 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +31,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,13 +43,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,7 +76,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -81,18 +102,61 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private val BG_TOP = Color(0xFF1B2A47)
-private val BG_MID = Color(0xFF0E121A)
-private val BG_BOTTOM = Color(0xFF0A0D13)
-private val SURFACE = Color(0xFF151C28)
-private val BORDER = Color(0xFF2B364A)
+private val BG_TOP = Color(0xFF0F172A)
+private val BG_MID = Color(0xFF0B1020)
+private val BG_BOTTOM = Color(0xFF070A12)
+private val SURFACE = Color(0xFF131C2C)
+private val SURFACE_2 = Color(0xFF1A2438)
+private val BORDER = Color(0xFF27344B)
 private val ACCENT = Color(0xFF93C5FD)
+private val VIOLET = Color(0xFFA78BFA)
 private val MUTED = Color(0xFF94A3B8)
 private val GREEN = Color(0xFF34D399)
 private val AMBER = Color(0xFFFBBF24)
 private val RED = Color(0xFFF87171)
-private val BLUE_GRADIENT = Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF4F46E5)))
-private val LOGO_GRADIENT = Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFF6366F1)))
+private val BLUE_GRADIENT = Brush.horizontalGradient(listOf(Color(0xFF3B82F6), Color(0xFF6366F1)))
+private val USER_GRADIENT = Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF4F46E5)))
+private val LOGO_GRADIENT = Brush.linearGradient(
+    listOf(Color(0xFF38BDF8), Color(0xFF6366F1), Color(0xFFA855F7))
+)
+
+private fun shortText(raw: String, max: Int): String {
+    val clean = raw.replace(Regex("\\s+"), " ").trim()
+    return if (clean.length <= max) clean else clean.take(max - 1) + "…"
+}
+
+private fun humanizeTool(tool: String, input: JSONObject?): String {
+    val name = tool.lowercase(Locale.ROOT).substringAfterLast('.')
+    fun field(vararg keys: String): String {
+        for (k in keys) {
+            val v = input?.optString(k).orEmpty()
+            if (v.isNotBlank()) return v
+        }
+        return ""
+    }
+    val cmd = field("command", "cmd", "script")
+    val path = field("path", "filePath", "file_path", "file", "filename")
+    val pattern = field("pattern", "query", "search", "regex", "description")
+    val url = field("url", "uri")
+    return when {
+        name.contains("shell") || name.contains("bash") || name == "exec" ->
+            if (cmd.isNotBlank()) "Running “${shortText(cmd, 60)}”" else "Running a command"
+        name == "read" ->
+            if (path.isNotBlank()) "Reading ${shortText(path, 44)}" else "Reading a file"
+        name == "write" || name == "edit" || name == "patch" ->
+            if (path.isNotBlank()) "Updating ${shortText(path, 44)}" else "Editing a file"
+        name == "glob" || name == "grep" || name.contains("search") ->
+            if (pattern.isNotBlank()) "Searching for “${shortText(pattern, 48)}”" else "Searching your files"
+        name.contains("web") || name.contains("fetch") || name.contains("http") ->
+            if (url.isNotBlank()) "Fetching ${shortText(url, 48)}" else "Looking something up"
+        name.contains("todo") -> "Putting together a plan"
+        name.contains("subagent") || name == "task" -> "Delegating part of the work"
+        name.contains("image") -> "Creating an image"
+        name.contains("question") -> "Checking in with a question"
+        name.isNotBlank() -> "Using $name"
+        else -> "Working on your request"
+    }
+}
 
 enum class ChatKind { USER, AI, INFO }
 data class ChatItem(val kind: ChatKind, val text: String)
@@ -115,7 +179,9 @@ class AssistantState {
     var pairLink by mutableStateOf("")
     var modelLabel by mutableStateOf("Nemotron Assistant")
     var showSettings by mutableStateOf(false)
-    var inPip by mutableStateOf(false)
+    var nimKey by mutableStateOf("")
+    var nimModel by mutableStateOf("nvidia/nemotron-3-ultra-550b-a55b")
+    var nimStatus by mutableStateOf("")
 }
 
 class MainActivity : ComponentActivity() {
@@ -129,8 +195,6 @@ class MainActivity : ComponentActivity() {
     private var autoListen = false
     private var activeClient: OpenCodeClient? = null
     private var activeClientKey = ""
-    private var pendingPip = false
-    private var activityResumed = false
     private val pairHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -180,32 +244,14 @@ class MainActivity : ComponentActivity() {
                     onPair = { connectWithPairLink(it) },
                     onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
                     onPermission = { id, decision -> answerPermission(id, decision) },
-                    onFloat = { requestPip() },
-                    onExpand = { exitPip() }
+                    onNimSave = { key, model -> applyNimConfig(key, model) },
+                    onNimCheck = { checkNimStatus() }
                 )
             }
         }
+        state.nimModel = prefs.getString("nimModel", state.nimModel) ?: state.nimModel
         if (state.token.isNotBlank()) reconnect()
         handleIntent(intent)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        activityResumed = true
-        maybeEnterPip()
-    }
-
-    override fun onPause() {
-        activityResumed = false
-        super.onPause()
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        state.inPip = isInPictureInPictureMode
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -228,36 +274,8 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action
         if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
-            if (state.token.isNotBlank()) {
-                requestPip()
-                startListening()
-            }
+            if (state.token.isNotBlank()) startListening()
         }
-    }
-
-    private fun requestPip() {
-        if (isInPictureInPictureMode) return
-        pendingPip = true
-        window?.decorView?.post { maybeEnterPip() }
-    }
-
-    private fun maybeEnterPip() {
-        if (!pendingPip || !activityResumed || isInPictureInPictureMode) return
-        pendingPip = false
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(4, 3))
-            .apply { if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(true) }
-            .build()
-        try {
-            enterPictureInPictureMode(params)
-        } catch (e: Exception) {
-            addInfo("Floating window unavailable: ${e.message?.take(100)}")
-        }
-    }
-
-    private fun exitPip() {
-        pendingPip = false
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun client(): OpenCodeClient {
@@ -281,6 +299,60 @@ class MainActivity : ComponentActivity() {
 
     private fun addInfo(text: String) {
         state.chat = (state.chat + ChatItem(ChatKind.INFO, text)).takeLast(80)
+    }
+
+    private fun nimHelperUrl(): String {
+        val u = java.net.URI(state.serverUrl.trim().ifBlank { "http://127.0.0.1:4096" })
+        val scheme = u.scheme ?: "http"
+        val host = u.host ?: "127.0.0.1"
+        return "$scheme://$host:4097/nim"
+    }
+
+    private fun checkNimStatus() {
+        if (state.token.isBlank()) return
+        lifecycleScope.launch {
+            try {
+                val r = client().getConfig(nimHelperUrl())
+                val model = r.optString("model")
+                val keySet = r.optBoolean("keySet")
+                if (model.isNotBlank()) state.nimModel = model
+                state.nimStatus = if (keySet) "Connected to $model" else "No NVIDIA key set yet"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.nimStatus = "Run 'bash termux/setup.sh' in Termux to enable NIM setup."
+            }
+        }
+    }
+
+    private fun applyNimConfig(key: String, model: String) {
+        val k = key.trim()
+        val m = model.trim()
+        if (!k.startsWith("nvapi-")) {
+            state.nimStatus = "Key should start with nvapi-"
+            return
+        }
+        if (m.isBlank()) {
+            state.nimStatus = "Choose a model"
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                state.nimStatus = "Saving…"
+                val body = JSONObject().put("apiKey", k).put("model", m).toString()
+                val r = client().postConfig(nimHelperUrl(), body)
+                val applied = r.optString("model", m)
+                state.nimModel = applied
+                state.nimKey = ""
+                state.nimStatus = "Saved. Running $applied"
+                prefs.edit().putString("nimModel", applied).apply()
+                addInfo("NVIDIA NIM configured: $applied")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.nimStatus = e.message?.take(160) ?: "Could not save NIM settings"
+            }
+        }
     }
 
     private fun parsePairLink(raw: String): Pair<String, String> {
@@ -459,9 +531,8 @@ class MainActivity : ComponentActivity() {
                     data.optString("id")
                 )
                 val toolName = candidates.firstOrNull { it.isNotBlank() } ?: "tool"
-                val args = input?.toString()?.take(90).orEmpty()
                 val id = data.optString("id")
-                upsertTask(id, false, false, (toolName + " " + args).trim())
+                upsertTask(id, false, false, humanizeTool(toolName, input))
             }
             "session.tool.progress" -> {
                 upsertTask(data.optString("id"), false, false)
@@ -673,25 +744,35 @@ private fun AssistantApp(
     onPair: (String) -> Unit,
     onSave: (String, String, Boolean) -> Unit,
     onPermission: (String, String) -> Unit,
-    onFloat: () -> Unit,
-    onExpand: () -> Unit
+    onNimSave: (String, String) -> Unit,
+    onNimCheck: () -> Unit
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = BG_BOTTOM) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(listOf(BG_TOP, BG_MID, BG_BOTTOM))
-                )
+                .background(Brush.verticalGradient(listOf(BG_TOP, BG_MID, BG_BOTTOM)))
         ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = (-90).dp, y = (-100).dp)
+                    .size(320.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(Color(0xFF3B82F6).copy(alpha = 0.16f), Color.Transparent)
+                        )
+                    )
+            )
             Column(modifier = Modifier.fillMaxSize()) {
-                AppHeader(state, onRole, onNewSession, onTest, onFloat) { state.showSettings = !state.showSettings }
-                if (state.inPip) {
-                    PipScreen(state, onMic, onStop, onExpand)
-                } else if (!state.connected && state.token.isBlank()) {
+                AppHeader(state, onRole, onNewSession) { state.showSettings = !state.showSettings }
+                if (!state.connected && state.token.isBlank()) {
                     PairLoginScreen(state, onPair, onSave)
                 } else {
-                    ChatScreen(state, onSend, onMic, onStop, onPermission, onSave)
+                    ChatScreen(
+                        state, onSend, onMic, onStop, onTest, onSave,
+                        onPermission, onNimSave, onNimCheck
+                    )
                 }
             }
         }
@@ -703,134 +784,483 @@ private fun AppHeader(
     state: AssistantState,
     onRole: () -> Unit,
     onNewSession: () -> Unit,
-    onTest: () -> Unit,
-    onFloat: () -> Unit,
     onSettings: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(LOGO_GRADIENT),
                 contentAlignment = Alignment.Center
             ) {
-                Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(21.dp)
+                )
             }
-            Spacer(Modifier.size(9.dp))
-            Text(
-                text = state.modelLabel,
-                color = Color(0xFFF8FAFC),
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                modifier = Modifier.weight(1f)
-            )
-            val pillColor = when (state.statusText) {
-                "Ready" -> Color(0xFF10B981)
-                "Working" -> AMBER
-                "Error" -> RED
-                else -> Color(0xFFF59E0B)
+            Spacer(Modifier.size(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Nemotron", color = Color(0xFFF8FAFC), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val dot = when (state.statusText) {
+                        "Ready" -> GREEN
+                        "Working" -> AMBER
+                        "Error" -> RED
+                        else -> MUTED
+                    }
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                    Spacer(Modifier.size(5.dp))
+                    Text(state.statusText, color = MUTED, fontSize = 11.sp, maxLines = 1)
+                }
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(pillColor.copy(alpha = 0.16f))
-                    .border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(50))
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-            ) {
-                Text(state.statusText, color = pillColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onNewSession) {
+                Icon(Icons.Rounded.Add, contentDescription = "New chat", tint = ACCENT, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onRole) {
+                Icon(Icons.Rounded.Star, contentDescription = "Set as default assistant", tint = ACCENT, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onSettings) {
+                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ACCENT, modifier = Modifier.size(20.dp))
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onRole) { Text("ASSISTANT", color = ACCENT, fontSize = 10.sp) }
-            TextButton(onClick = onNewSession) { Text("NEW", color = ACCENT, fontSize = 10.sp) }
-            TextButton(onClick = onTest) { Text("TEST", color = ACCENT, fontSize = 10.sp) }
-            TextButton(onClick = onFloat) { Text("FLOAT", color = ACCENT, fontSize = 10.sp) }
-            TextButton(onClick = onSettings) { Text("SETTINGS", color = ACCENT, fontSize = 10.sp) }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER.copy(alpha = 0.5f)))
+    }
+}
+
+@Composable
+private fun GlowOrb(size: Dp, pulsing: Boolean = false) {
+    val t = rememberInfiniteTransition(label = "orb")
+    val scale by t.animateFloat(
+        initialValue = 0.94f, targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "orbScale"
+    )
+    val halo by t.animateFloat(
+        initialValue = 0.20f, targetValue = 0.42f,
+        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "orbHalo"
+    )
+    val s = if (pulsing) scale else 1f
+    val a = if (pulsing) halo else 0.25f
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(size * 1.6f)
+                .graphicsLayer { scaleX = s; scaleY = s; alpha = a }
+                .clip(CircleShape)
+                .background(Brush.radialGradient(listOf(Color(0xFF6366F1), Color.Transparent)))
+        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer { scaleX = s; scaleY = s }
+                .clip(CircleShape)
+                .background(LOGO_GRADIENT)
+                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(size * 0.42f)
+            )
         }
     }
 }
 
 @Composable
-private fun PipScreen(
+private fun ChatScreen(
     state: AssistantState,
+    onSend: (String) -> Unit,
     onMic: () -> Unit,
     onStop: () -> Unit,
-    onExpand: () -> Unit
+    onTest: () -> Unit,
+    onSave: (String, String, Boolean) -> Unit,
+    onPermission: (String, String) -> Unit,
+    onNimSave: (String, String) -> Unit,
+    onNimCheck: () -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val submit: () -> Unit = {
+        val msg = state.draft.trim()
+        if (msg.isNotEmpty()) onSend(msg)
+    }
+    LaunchedEffect(
+        state.chat.size, state.tasks.size, state.answer.length,
+        state.pendingPermission, state.listening, state.statusText, state.showSettings
+    ) {
+        if (listState.layoutInfo.totalItemsCount > 0) {
+            try {
+                listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (state.chat.isEmpty() && !state.listening && state.tasks.isEmpty() &&
+                state.answer.isBlank() && !state.showSettings
+            ) {
+                item { HeroGreeting(state, onSend) }
+            }
+            items(state.chat) { item ->
+                when (item.kind) {
+                    ChatKind.USER -> UserBubble(item.text)
+                    ChatKind.AI -> AssistantBubble(item.text, streaming = false)
+                    ChatKind.INFO -> InfoLine(item.text)
+                }
+            }
+            if (state.listening) item { ListeningCard() }
+            if (state.tasks.isNotEmpty() || state.statusText == "Working") {
+                item { AgentWorkCard(state.tasks) }
+            }
+            if (state.answer.isNotBlank()) item { AssistantBubble(state.answer, streaming = true) }
+            val pending = state.pendingPermission
+            if (pending != null) item { PermissionCard(pending.second, onPermission, pending.first) }
+            if (state.showSettings) {
+                item {
+                    SettingsCard(
+                        state, onSave, onTest, onNimSave, onNimCheck
+                    ) { state.showSettings = false }
+                }
+            }
+        }
+        ComposerDock(state, submit, onMic, onStop)
+    }
+}
+
+@Composable
+private fun HeroGreeting(state: AssistantState, onSuggest: (String) -> Unit) {
     Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        GlowOrb(76.dp, pulsing = true)
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "What can I do for you?",
+            color = Color(0xFFF8FAFC), fontSize = 21.sp,
+            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Your personal assistant powered by " + state.nimModel.substringAfterLast('/'),
+            color = MUTED, fontSize = 12.sp, lineHeight = 18.sp,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp)
+        )
+        Spacer(Modifier.height(24.dp))
+        for (s in listOf("What can you do?", "Check free storage in Termux", "Tell me a short joke")) {
+            SuggestionChip(s) { onSuggest(s) }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun SuggestionChip(text: String, onClick: () -> Unit) {
+    Box(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(BG_TOP, BG_BOTTOM)))
-            .padding(10.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SURFACE)
+            .border(1.dp, BORDER, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when (state.statusText) {
-                            "Ready" -> GREEN
-                            "Error" -> RED
-                            else -> AMBER
-                        }
-                    )
-            )
-            Spacer(Modifier.size(6.dp))
-            Text(
-                state.statusText,
-                color = Color.White,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onExpand) { Text("OPEN", color = ACCENT, fontSize = 9.sp) }
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = VIOLET, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.size(9.dp))
+            Text(text, color = Color(0xFFE2E8F0), fontSize = 12.sp)
         }
-        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun UserBubble(text: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
+                .background(USER_GRADIENT)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Text(text, color = Color.White, fontSize = 14.sp, lineHeight = 20.sp)
+        }
+    }
+}
+
+@Composable
+private fun AssistantBubble(text: String, streaming: Boolean) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(LOGO_GRADIENT),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .clickable { onExpand() }
+                .clip(RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp))
+                .background(SURFACE)
+                .border(1.dp, BORDER, RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp))
+                .padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
-            val line = when {
-                state.listening -> "Listening…"
-                state.answer.isNotBlank() -> state.answer
-                state.pendingPermission != null -> "Permission needed — tap OPEN"
-                state.statusText == "Working" -> "Working on it…"
-                state.chat.isNotEmpty() -> state.chat.last().text
-                else -> "Tap MIC to talk"
-            }
-            Text(line, color = Color(0xFFF8FAFC), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 4)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .then(if (state.listening) Modifier.background(RED) else Modifier.background(BLUE_GRADIENT))
-                    .clickable { onMic() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (state.listening) "…" else "MIC",
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
+            Text(text, color = Color(0xFFF1F5F9), fontSize = 14.sp, lineHeight = 20.sp)
+            if (streaming) {
+                val blink by rememberInfiniteTransition(label = "cursor").animateFloat(
+                    initialValue = 0.15f, targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "blink"
                 )
-            }
-            if (state.statusText == "Working") {
-                TextButton(onClick = onStop) { Text("STOP", color = RED, fontSize = 9.sp) }
+                Spacer(Modifier.height(3.dp))
+                Box(Modifier.size(width = 6.dp, height = 13.dp).clip(RoundedCornerShape(3.dp))
+                    .background(ACCENT.copy(alpha = blink)))
             }
         }
     }
 }
 
 @Composable
-private fun PairLoginScreen(state: AssistantState, onPair: (String) -> Unit, onSave: (String, String, Boolean) -> Unit) {
+private fun InfoLine(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(Modifier.size(5.dp).clip(CircleShape).background(BORDER))
+        Spacer(Modifier.size(8.dp))
+        Text(text, color = MUTED, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ListeningCard() {
+    val t = rememberInfiniteTransition(label = "listen")
+    val b0 by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "bar0")
+    val b1 by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(610, 70), RepeatMode.Reverse), label = "bar1")
+    val b2 by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(700, 140), RepeatMode.Reverse), label = "bar2")
+    val b3 by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(790, 210), RepeatMode.Reverse), label = "bar3")
+    val b4 by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(880, 280), RepeatMode.Reverse), label = "bar4")
+    val bars = listOf(b0, b1, b2, b3, b4)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(SURFACE)
+            .border(1.dp, ACCENT.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .padding(vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (b in bars) {
+                Box(
+                    modifier = Modifier.width(4.dp).height((8 + 22 * b).dp)
+                        .clip(CircleShape).background(BLUE_GRADIENT)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Listening…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text("Speak naturally, or type below", color = MUTED, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun AgentWorkCard(tasks: List<TaskLine>) {
+    val working = tasks.isEmpty() || tasks.any { !it.done }
+    val pulse by rememberInfiniteTransition(label = "work").animateFloat(
+        initialValue = 0.35f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SURFACE_2.copy(alpha = 0.8f))
+            .border(1.dp, BORDER, RoundedCornerShape(16.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(7.dp).clip(CircleShape)
+                    .background(if (working) AMBER.copy(alpha = pulse) else GREEN)
+            )
+            Spacer(Modifier.size(7.dp))
+            Text(
+                if (working) "Nemotron is working" else "Steps completed",
+                color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        if (tasks.isEmpty()) {
+            Text("Thinking through your request…", color = MUTED, fontSize = 12.sp)
+        } else {
+            for (task in tasks) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                ) {
+                    Icon(
+                        if (task.failed) Icons.Rounded.Close
+                        else if (task.done) Icons.Rounded.Check
+                        else Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (task.failed) RED else if (task.done) GREEN else AMBER,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.size(7.dp))
+                    Text(
+                        task.label,
+                        color = if (task.done) MUTED else Color(0xFFE2E8F0),
+                        fontSize = 12.sp, maxLines = 2
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCard(text: String, onPermission: (String, String) -> Unit, requestId: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF241E14))
+            .border(1.dp, Color(0xFF6B4E1F), RoundedCornerShape(16.dp))
+            .padding(13.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AMBER, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.size(7.dp))
+            Text("Needs your approval", color = AMBER, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(text, color = Color(0xFFE5E7EB), fontSize = 12.sp, lineHeight = 17.sp)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            ActionChip("Allow once", primary = true) { onPermission(requestId, "once") }
+            ActionChip("Always", primary = false) { onPermission(requestId, "always") }
+            ActionChip("Reject", primary = false) { onPermission(requestId, "reject") }
+        }
+    }
+}
+
+@Composable
+private fun ActionChip(label: String, primary: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .then(if (primary) Modifier.background(BLUE_GRADIENT) else Modifier.background(SURFACE_2))
+            .border(1.dp, if (primary) Color.Transparent else BORDER, RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ComposerDock(
+    state: AssistantState,
+    submit: () -> Unit,
+    onMic: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, BG_BOTTOM.copy(alpha = 0.95f))))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(SURFACE)
+                    .border(1.dp, BORDER, RoundedCornerShape(26.dp))
+                    .padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = state.draft,
+                    onValueChange = { state.draft = it },
+                    placeholder = { Text("Ask Nemotron anything…", color = MUTED, fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                        cursorColor = ACCENT
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submit() })
+                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (state.listening) RED else SURFACE_2)
+                        .clickable { onMic() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Mic, contentDescription = "Voice input", tint = Color.White, modifier = Modifier.size(19.dp))
+                }
+            }
+            if (state.draft.isNotBlank()) {
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape)
+                        .background(BLUE_GRADIENT).clickable { submit() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+            if (state.statusText == "Working") {
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape)
+                        .background(RED.copy(alpha = 0.85f)).clickable { onStop() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        Text(
+            "Messages go to your Termux OpenCode server, then NVIDIA NIM.",
+            color = Color(0xFF64748B), fontSize = 10.sp,
+            modifier = Modifier.padding(start = 16.dp, top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun PairLoginScreen(
+    state: AssistantState,
+    onPair: (String) -> Unit,
+    onSave: (String, String, Boolean) -> Unit
+) {
     var pair by remember { mutableStateOf(state.pairLink) }
     var url by remember { mutableStateOf(state.serverUrl.ifBlank { "http://127.0.0.1:4096" }) }
     var tok by remember { mutableStateOf(state.token) }
@@ -838,34 +1268,19 @@ private fun PairLoginScreen(state: AssistantState, onPair: (String) -> Unit, onS
     var advanced by remember { mutableStateOf(state.showAdvanced) }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.Center
+        modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(LOGO_GRADIENT),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("Connect with one link", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        GlowOrb(68.dp, pulsing = true)
+        Spacer(Modifier.height(20.dp))
+        Text("Connect with one link", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "No server URL or token to type. Run opencode pair in Termux, then paste the link it prints.",
-            color = MUTED, fontSize = 12.sp, lineHeight = 17.sp
+            "Run opencode pair in Termux, then paste the link it prints.",
+            color = MUTED, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(16.dp))
-        StepLine("1", "Open Termux and run opencode pair")
-        Spacer(Modifier.height(7.dp))
-        StepLine("2", "Copy the printed link or scan its QR")
-        Spacer(Modifier.height(7.dp))
-        StepLine("3", "Paste below and tap Connect")
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
         OutlinedTextField(
             value = pair,
             onValueChange = { pair = it },
@@ -873,19 +1288,19 @@ private fun PairLoginScreen(state: AssistantState, onPair: (String) -> Unit, onS
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(BLUE_GRADIENT)
                 .clickable { onPair(pair) }
-                .padding(vertical = 13.dp),
+                .padding(vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text("Connect", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Connect", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         TextButton(onClick = { advanced = !advanced }) {
             Text(
                 if (advanced) "Hide manual setup" else "Advanced: manual URL + token",
@@ -911,254 +1326,86 @@ private fun PairLoginScreen(state: AssistantState, onPair: (String) -> Unit, onS
             Button(onClick = { onSave(url, tok, speak) }) { Text("Save & connect") }
         }
         if (state.chat.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text(state.chat.last().text, color = if (state.chat.last().text.startsWith("Pair failed")) RED else MUTED, fontSize = 11.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                state.chat.last().text,
+                color = if (state.chat.last().text.startsWith("Pair failed")) RED else MUTED,
+                fontSize = 11.sp, textAlign = TextAlign.Center
+            )
         }
     }
 }
 
 @Composable
-private fun StepLine(num: String, text: String) {
-    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Box(
-            modifier = Modifier
-                .size(19.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF1E3A8A)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(num, color = Color(0xFFBFDBFE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-        Text(text, color = Color(0xFFCBD5E1), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun ChatScreen(
+private fun SettingsCard(
     state: AssistantState,
-    onSend: (String) -> Unit,
-    onMic: () -> Unit,
-    onStop: () -> Unit,
-    onPermission: (String, String) -> Unit,
-    onSave: (String, String, Boolean) -> Unit
+    onSave: (String, String, Boolean) -> Unit,
+    onTest: () -> Unit,
+    onNimSave: (String, String) -> Unit,
+    onNimCheck: () -> Unit,
+    onClose: () -> Unit
 ) {
-    val listState = rememberLazyListState()
-    val submit: () -> Unit = {
-        val msg = state.draft.trim()
-        if (msg.isNotEmpty()) onSend(msg)
-    }
-    LaunchedEffect(
-        state.chat.size, state.tasks.size, state.answer.length,
-        state.pendingPermission, state.listening, state.statusText, state.showSettings
-    ) {
-        val count = state.chat.size +
-            (if (state.listening) 1 else 0) +
-            (if (state.tasks.isNotEmpty() || state.statusText == "Working") 1 else 0) +
-            (if (state.answer.isNotBlank()) 1 else 0) +
-            (if (state.pendingPermission != null) 1 else 0) +
-            (if (state.showSettings) 1 else 0)
-        if (count > 0) listState.animateScrollToItem(count - 1)
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(state.chat) { item ->
-                when (item.kind) {
-                    ChatKind.USER -> Bubble(item.text, user = true)
-                    ChatKind.AI -> Bubble(item.text, user = false)
-                    ChatKind.INFO -> Text(
-                        item.text, color = MUTED, fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-            }
-            if (state.listening) {
-                item { ListeningOrb() }
-            }
-            if (state.tasks.isNotEmpty() || state.statusText == "Working") {
-                item { TasksCard(state.tasks) }
-            }
-            if (state.answer.isNotBlank()) {
-                item { Bubble(state.answer, user = false) }
-            }
-            val pending = state.pendingPermission
-            if (pending != null) {
-                item { PermissionCard(pending.second, onPermission, pending.first) }
-            }
-            if (state.showSettings) {
-                item {
-                    SettingsCard(state, onSave) { state.showSettings = false }
-                }
-            }
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = { state.draft = it },
-                label = { Text("Ask Nemotron…", fontSize = 11.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(50),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submit() }),
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(BLUE_GRADIENT)
-                    .clickable { onMic() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (state.listening) "…" else "MIC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = submit) { Text("SEND", color = ACCENT, fontSize = 10.sp) }
-            if (state.statusText == "Working") {
-                TextButton(onClick = onStop) { Text("STOP", color = RED, fontSize = 10.sp) }
-            }
-        }
-        Text(
-            "Messages go to your Termux OpenCode server and then to NVIDIA NIM.",
-            color = Color(0xFF6B7280), fontSize = 10.sp,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-        )
-    }
-}
-
-@Composable
-private fun Bubble(text: String, user: Boolean) {
-    val shape = if (user) RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .clip(shape)
-                .then(
-                    if (user) Modifier.background(BLUE_GRADIENT)
-                    else Modifier.background(SURFACE).border(1.dp, BORDER, shape)
-                )
-                .padding(horizontal = 12.dp, vertical = 9.dp)
-        ) {
-            Text(text, color = Color(0xFFF8FAFC), fontSize = 13.sp, lineHeight = 18.sp)
-        }
-    }
-}
-
-@Composable
-private fun ListeningOrb() {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(
-            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF3B82F6).copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier.size(42.dp).clip(CircleShape).background(LOGO_GRADIENT),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("MIC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Column {
-            Text("Listening…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text("Say your command", color = ACCENT, fontSize = 11.sp)
-        }
-    }
-}
-
-@Composable
-private fun TasksCard(tasks: List<TaskLine>) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF131C2B))
-            .border(1.dp, Color(0xFF263854), RoundedCornerShape(14.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (tasks.any { !it.done }) AMBER else GREEN)
-            )
-            Text("Agent tasks · live", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(5.dp))
-        for (t in tasks) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (t.failed) RED else if (t.done) GREEN else AMBER)
-                )
-                Text(t.label, color = Color(0xFFCBD5E1), fontSize = 11.sp, maxLines = 1)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionCard(text: String, onPermission: (String, String) -> Unit, requestId: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF221C14))
-            .border(1.dp, Color(0xFF6B4E1F), RoundedCornerShape(14.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp)
-    ) {
-        Text("Permission needed", color = AMBER, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(2.dp))
-        Text(text, color = Color(0xFFE5E7EB), fontSize = 11.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("Allow once", primary = true) { onPermission(requestId, "once") }
-            Chip("Always", primary = false) { onPermission(requestId, "always") }
-            Chip("Reject", primary = false) { onPermission(requestId, "reject") }
-        }
-    }
-}
-
-@Composable
-private fun Chip(label: String, primary: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .then(if (primary) Modifier.background(BLUE_GRADIENT) else Modifier.background(Color(0xFFFFFFFF).copy(alpha = 0.08f)))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    ) {
-        Text(label, color = if (primary) Color.White else Color(0xFFE5E7EB), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun SettingsCard(state: AssistantState, onSave: (String, String, Boolean) -> Unit, onClose: () -> Unit) {
     var url by remember { mutableStateOf(state.serverUrl) }
     var tok by remember { mutableStateOf(state.token) }
     var speak by remember { mutableStateOf(state.speakingEnabled) }
+    var nvKey by remember { mutableStateOf(state.nimKey) }
+    var model by remember(state.nimModel) { mutableStateOf(state.nimModel) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(SURFACE)
-            .border(1.dp, BORDER, RoundedCornerShape(14.dp))
-            .padding(12.dp)
+            .border(1.dp, BORDER, RoundedCornerShape(18.dp))
+            .padding(14.dp)
     ) {
-        Text("Manual connection", color = ACCENT, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Settings, contentDescription = null, tint = ACCENT, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(7.dp))
+            Text("Settings", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MUTED, modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("NVIDIA NIM", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = nvKey, onValueChange = { nvKey = it },
+            label = { Text("NVIDIA API key (nvapi-…)", fontSize = 11.sp) },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(6.dp))
-        OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = model, onValueChange = { model = it },
+            label = { Text("Model", fontSize = 11.sp) },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Default: nvidia/nemotron-3-ultra-550b-a55b. Key is sent only to the local Termux config helper on this phone, stored in Termux for OpenCode → NVIDIA NIM.",
+            color = MUTED, fontSize = 10.sp, lineHeight = 14.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onNimSave(nvKey, model) }) { Text("Save NIM key", fontSize = 11.sp) }
+            TextButton(onClick = onNimCheck) { Text("Check", fontSize = 11.sp) }
+        }
+        if (state.nimStatus.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(state.nimStatus, color = ACCENT, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER))
+        Spacer(Modifier.height(10.dp))
+        Text("OpenCode connection", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = url, onValueChange = { url = it },
+            label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = tok, onValueChange = { tok = it },
             label = { Text("Token") }, singleLine = true,
@@ -1170,8 +1417,8 @@ private fun SettingsCard(state: AssistantState, onSave: (String, String, Boolean
             Switch(checked = speak, onCheckedChange = { speak = it })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onSave(url, tok, speak); onClose() }) { Text("Save & connect") }
-            TextButton(onClick = onClose) { Text("Close", color = MUTED) }
+            Button(onClick = { onSave(url, tok, speak); onClose() }) { Text("Save & connect", fontSize = 11.sp) }
+            TextButton(onClick = onTest) { Text("Reconnect", fontSize = 11.sp) }
         }
     }
 }
