@@ -188,81 +188,82 @@ private fun closeIndexOf(src: String, from: Int, marker: String): Int {
 }
 
 private fun inlineMd(text: String, base: SpanStyle): AnnotatedString = buildAnnotatedString {
-    fun recurse(src: String, style: SpanStyle) {
-        var i = 0
-        while (i < src.length) {
-            if (src.startsWith("***", i)) {
-                val end = closeIndexOf(src, i + 3, "***")
-                if (end > 0) {
-                    val s = style.copy(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                    withStyle(s) { recurse(src.substring(i + 3, end), s) }
-                    i = end + 3
-                    continue
-                }
+    appendInline(this, text, base)
+}
+
+private fun appendInline(builder: AnnotatedString.Builder, src: String, style: SpanStyle) {
+    var i = 0
+    while (i < src.length) {
+        if (src.startsWith("***", i)) {
+            val end = closeIndexOf(src, i + 3, "***")
+            if (end > 0) {
+                val s = style.copy(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+                builder.withStyle(s) { appendInline(this, src.substring(i + 3, end), s) }
+                i = end + 3
+                continue
             }
-            if (src.startsWith("**", i) || src.startsWith("__", i)) {
-                val mark = src.substring(i, i + 2)
-                val end = closeIndexOf(src, i + 2, mark)
-                if (end > 0) {
-                    val s = style.copy(fontWeight = FontWeight.Bold)
-                    withStyle(s) { recurse(src.substring(i + 2, end), s) }
-                    i = end + 2
-                    continue
-                }
-            }
-            if (src.startsWith("~~", i)) {
-                val end = closeIndexOf(src, i + 2, "~~")
-                if (end > 0) {
-                    val s = style.copy(textDecoration = TextDecoration.LineThrough)
-                    withStyle(s) { recurse(src.substring(i + 2, end), s) }
-                    i = end + 2
-                    continue
-                }
-            }
-            if (src[i] == '`') {
-                val end = closeIndexOf(src, i + 1, "`")
-                if (end > 0) {
-                    val s = style.copy(
-                        fontFamily = FontFamily.Monospace,
-                        background = MD_INLINE_BG,
-                        color = MD_CODE_TEXT
-                    )
-                    withStyle(s) { append(src.substring(i + 1, end)) }
-                    i = end + 1
-                    continue
-                }
-            }
-            if (src[i] == '[') {
-                val sep = src.indexOf("](", i + 1)
-                val end = if (sep > i + 1) src.indexOf(')', sep + 2) else -1
-                if (sep > i + 1 && end > sep + 2) {
-                    val label = src.substring(i + 1, sep)
-                    val url = src.substring(sep + 2, end)
-                    if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
-                        val s = style.copy(color = MD_ACCENT, textDecoration = TextDecoration.Underline)
-                        withLink(LinkAnnotation.Url(url)) {
-                            withStyle(s) { recurse(label, s) }
-                        }
-                        i = end + 1
-                        continue
-                    }
-                }
-            }
-            if ((src[i] == '*' || src[i] == '_') && !src.startsWith("**", i) && !src.startsWith("__", i)) {
-                val mark = src[i].toString()
-                val end = closeIndexOf(src, i + 1, mark)
-                if (end > 0) {
-                    val s = style.copy(fontStyle = FontStyle.Italic)
-                    withStyle(s) { recurse(src.substring(i + 1, end), s) }
-                    i = end + 1
-                    continue
-                }
-            }
-            append(src[i])
-            i++
         }
+        if (src.startsWith("**", i) || src.startsWith("__", i)) {
+            val mark = src.substring(i, i + 2)
+            val end = closeIndexOf(src, i + 2, mark)
+            if (end > 0) {
+                val s = style.copy(fontWeight = FontWeight.Bold)
+                builder.withStyle(s) { appendInline(this, src.substring(i + 2, end), s) }
+                i = end + 2
+                continue
+            }
+        }
+        if (src.startsWith("~~", i)) {
+            val end = closeIndexOf(src, i + 2, "~~")
+            if (end > 0) {
+                val s = style.copy(textDecoration = TextDecoration.LineThrough)
+                builder.withStyle(s) { appendInline(this, src.substring(i + 2, end), s) }
+                i = end + 2
+                continue
+            }
+        }
+        if (src[i] == '`') {
+            val end = closeIndexOf(src, i + 1, "`")
+            if (end > 0) {
+                val s = style.copy(
+                    fontFamily = FontFamily.Monospace,
+                    background = MD_INLINE_BG,
+                    color = MD_CODE_TEXT
+                )
+                builder.withStyle(s) { append(src.substring(i + 1, end)) }
+                i = end + 1
+                continue
+            }
+        }
+        if (src[i] == '[') {
+            val sep = src.indexOf("](", i + 1)
+            val end = if (sep > i + 1) src.indexOf(')', sep + 2) else -1
+            if (sep > i + 1 && end > sep + 2) {
+                val label = src.substring(i + 1, sep)
+                val url = src.substring(sep + 2, end)
+                if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
+                    val s = style.copy(color = MD_ACCENT, textDecoration = TextDecoration.Underline)
+                    builder.withLink(LinkAnnotation.Url(url)) {
+                        withStyle(s) { appendInline(this, label, s) }
+                    }
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        if ((src[i] == '*' || src[i] == '_') && !src.startsWith("**", i) && !src.startsWith("__", i)) {
+            val mark = src[i].toString()
+            val end = closeIndexOf(src, i + 1, mark)
+            if (end > 0) {
+                val s = style.copy(fontStyle = FontStyle.Italic)
+                builder.withStyle(s) { appendInline(this, src.substring(i + 1, end), s) }
+                i = end + 1
+                continue
+            }
+        }
+        builder.append(src[i])
+        i++
     }
-    recurse(text, base)
 }
 
 @Composable
