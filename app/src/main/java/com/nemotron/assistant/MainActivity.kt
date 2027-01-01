@@ -1,6 +1,7 @@
 package com.nemotron.assistant
 
 import android.Manifest
+import android.util.Base64
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
@@ -103,6 +104,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private const val LOCAL_URL = "http://127.0.0.1:4096"
+
 private val BG_TOP = Color(0xFF0F172A)
 private val BG_MID = Color(0xFF0B1020)
 private val BG_BOTTOM = Color(0xFF070A12)
@@ -162,6 +165,7 @@ private fun humanizeTool(tool: String, input: JSONObject?): String {
 enum class ChatKind { USER, AI, INFO }
 data class ChatItem(val kind: ChatKind, val text: String)
 data class TaskLine(val id: String, val done: Boolean, val failed: Boolean, val label: String)
+data class ModelChoice(val providerID: String, val modelID: String, val name: String)
 
 class AssistantState {
     var serverUrl by mutableStateOf("http://127.0.0.1:4096")
@@ -180,8 +184,9 @@ class AssistantState {
     var pairLink by mutableStateOf("")
     var modelLabel by mutableStateOf("Nemotron Assistant")
     var showSettings by mutableStateOf(false)
-    var nimKey by mutableStateOf("")
-    var nimModel by mutableStateOf("nvidia/nemotron-3-ultra-550b-a55b")
+    var nimProvider by mutableStateOf("nvidia")
+    var nimModel by mutableStateOf("nvidia/nvidia/nemotron-3-ultra-550b-a55b")
+    var nimModels by mutableStateOf(listOf<ModelChoice>())
     var nimStatus by mutableStateOf("")
 }
 
@@ -245,13 +250,19 @@ class MainActivity : ComponentActivity() {
                     onPair = { connectWithPairLink(it) },
                     onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
                     onPermission = { id, decision -> answerPermission(id, decision) },
-                    onNimSave = { key, model -> applyNimConfig(key, model) },
-                    onNimCheck = { checkNimStatus() }
+                    onSelectModel = { model -> selectModel(model) },
+                    onRefreshModels = { refreshModels() }
                 )
             }
         }
+        state.nimProvider = prefs.getString("nimProvider", "nvidia") ?: "nvidia"
         state.nimModel = prefs.getString("nimModel", state.nimModel) ?: state.nimModel
-        if (state.token.isNotBlank()) reconnect()
+        if (state.token.isNotBlank()) {
+            lifecycleScope.launch {
+                maybePreferLocal()
+                reconnect()
+            }
+        }
         handleIntent(intent)
     }
 
@@ -302,56 +313,74 @@ class MainActivity : ComponentActivity() {
         state.chat = (state.chat + ChatItem(ChatKind.INFO, text)).takeLast(80)
     }
 
-    private fun nimHelperUrl(): String {
-        val u = java.net.URI(state.serverUrl.trim().ifBlank { "http://127.0.0.1:4096" })
-        val scheme = u.scheme ?: "http"
-        val host = u.host ?: "127.0.0.1"
-        return "$scheme://$host:4097/nim"
-    }
+    // OpenCode V2 accepts a per-session Model.Ref: {providerID, id}. This selects NVIDIA NIM
+    // directly through the API — no config file rewrite, no helper on port 4097, no restart.
+    private fun selectedModelRef(): JSONObject =
+        JSONObject()
+            .put("providerID", state.nimProvider.ifBlank { "nvidia" })
+            .put("id", state.nimModel)
 
-    private fun checkNimStatus() {
-        if (state.token.isBlank()) return
+    private fun refreshModels() {
+        if (state.token.isBlank()) {
+            state.nimStatus = "Connect with your pair link first."
+            return
+        }
         lifecycleScope.launch {
             try {
-                val r = client().getConfig(nimHelperUrl())
-                val model = r.optString("model")
-                val keySet = r.optBoolean("keySet")
-                if (model.isNotBlank()) state.nimModel = model
-                state.nimStatus = if (keySet) "Connected to $model" else "No NVIDIA key set yet"
+                val r = client().listModels()
+                val arr = r.optJSONArray("data") ?: r.optJSONArray("models")
+                if (arr == null) {
+                    state.nimStatus = "Could not read OpenCode's model list."
+                    return@launch
+                }
+                val choices = mutableListOf<ModelChoice>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val pid = m.optString("providerID")
+                    val mid = m.optString("modelID").ifBlank { m.optString("id") }
+                    if (pid != "nvidia" || mid.isBlank() || !m.optBoolean("enabled", true)) continue
+                    val name = m.optString("name").ifBlank { mid.substringAfterLast('/') }
+                    choices.add(ModelChoice(pid, mid, name))
+                }
+                choices.sortByDescending { it.modelID == "nvidia/nemotron-3-ultra-550b-a55b" }
+                state.nimModels = choices
+                state.nimStatus = if (choices.isEmpty()) {
+                    "NVIDIA NIM not listed yet — set your nvapi- key in Termux with 'bash setup.sh', then Refresh."
+                } else {
+                    "NVIDIA NIM ready (${choices.size} models)."
+                }
+                if (choices.isNotEmpty() && choices.none { it.modelID == state.nimModel }) {
+                    selectModel(choices.first().modelID, choices.first().providerID, notify = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state.nimStatus = "Run 'bash termux/setup.sh' in Termux to enable NIM setup."
+                state.nimStatus = "Could not load providers: ${e.message?.take(160)}"
             }
         }
     }
 
-    private fun applyNimConfig(key: String, model: String) {
-        val k = key.trim()
+    private fun selectModel(model: String, provider: String = "nvidia", notify: Boolean = true) {
         val m = model.trim()
-        if (!k.startsWith("nvapi-")) {
-            state.nimStatus = "Key should start with nvapi-"
-            return
-        }
         if (m.isBlank()) {
-            state.nimStatus = "Choose a model"
+            state.nimStatus = "Choose an NVIDIA NIM model"
             return
         }
-        lifecycleScope.launch {
-            try {
-                state.nimStatus = "Saving…"
-                val body = JSONObject().put("apiKey", k).put("model", m).toString()
-                val r = client().postConfig(nimHelperUrl(), body)
-                val applied = r.optString("model", m)
-                state.nimModel = applied
-                state.nimKey = ""
-                state.nimStatus = "Saved. Running $applied"
-                prefs.edit().putString("nimModel", applied).apply()
-                addInfo("NVIDIA NIM configured: $applied")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                state.nimStatus = e.message?.take(160) ?: "Could not save NIM settings"
+        val p = state.nimModels.firstOrNull { it.modelID == m }?.providerID ?: provider.ifBlank { "nvidia" }
+        state.nimProvider = p
+        state.nimModel = m
+        prefs.edit().putString("nimProvider", p).putString("nimModel", m).apply()
+        state.nimStatus = "Using NVIDIA NIM · ${state.nimModels.firstOrNull { it.modelID == m }?.name ?: m}"
+        if (notify) addInfo("Provider: NVIDIA NIM ($m)")
+        if (state.sessionId.isNotBlank() && state.token.isNotBlank()) {
+            lifecycleScope.launch {
+                try {
+                    client().switchModel(state.sessionId, selectedModelRef())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Session may be stale; the next session creation uses the selected model.
+                }
             }
         }
     }
@@ -389,26 +418,64 @@ class MainActivity : ComponentActivity() {
     private fun connectWithPairLink(input: String) {
         val link = input.trim()
         if (link.isEmpty()) {
-            addInfo("Paste the link printed by 'opencode pair' first.")
+            addInfo("Paste the https://… link printed by 'opencode pair --remote' first.")
             return
         }
         lifecycleScope.launch {
             try {
                 val (base, code) = parsePairLink(link)
                 val tok = exchangePairCode(base, code)
-                state.serverUrl = base
+                val chosen = preferredServerUrl(base, tok)
+                state.serverUrl = chosen
                 state.token = tok
                 state.sessionId = ""
                 state.pairLink = ""
                 prefs.edit()
-                    .putString("serverUrl", base)
+                    .putString("serverUrl", chosen)
                     .putString("token", tok)
                     .putString("sessionId", "")
                     .apply()
-                addInfo("Connected to $base")
+                addInfo("Connected via ${if (chosen == LOCAL_URL) "local Termux" else chosen}")
                 reconnect()
+                refreshModels()
             } catch (e: Exception) {
                 addInfo("Pair failed: ${e.message?.take(180) ?: "invalid link"}")
+            }
+        }
+    }
+
+    // A --remote pair link's token is valid on the server's loopback port too. Since Termux
+    // runs on this same phone, prefer local 127.0.0.1 (fast, works without internet); fall
+    // back to the tunnel URL for a genuinely remote OpenCode server.
+    private fun preferredServerUrl(linkBase: String, tok: String): String {
+        if (linkBase == LOCAL_URL) return LOCAL_URL
+        return try {
+            val raw = "opencode:$tok".toByteArray(Charsets.UTF_8)
+            val auth = "Basic " + Base64.encodeToString(raw, Base64.NO_WRAP)
+            val req = Request.Builder()
+                .url("$LOCAL_URL/api/info")
+                .header("Authorization", auth)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            pairHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) LOCAL_URL else linkBase
+            }
+        } catch (e: Exception) {
+            linkBase
+        }
+    }
+
+    // If an older version saved the OpenTunnel URL, switch to local Termux on this phone
+    // after pairing (the paired token is valid on loopback too) so chat works offline.
+    private suspend fun maybePreferLocal() {
+        withContext(Dispatchers.IO) {
+            if (state.token.isBlank() || state.serverUrl == LOCAL_URL || state.serverUrl.isBlank()) return@withContext
+            if (preferredServerUrl(state.serverUrl, state.token) == LOCAL_URL) {
+                state.serverUrl = LOCAL_URL
+                prefs.edit().putString("serverUrl", LOCAL_URL).apply()
+                activeClient?.close()
+                activeClient = null
             }
         }
     }
@@ -463,6 +530,7 @@ class MainActivity : ComponentActivity() {
                 state.connected = true
                 state.statusText = "Ready"
                 ensureSession(c)
+                if (state.nimModels.isEmpty()) refreshModels()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -470,7 +538,7 @@ class MainActivity : ComponentActivity() {
                 state.statusText = "Offline"
                 addInfo("Connection failed: ${e.message?.take(140)}")
                 if (e.message.orEmpty().contains("401")) {
-                    addInfo("Token rejected. Run 'opencode pair' in Termux and paste the fresh link.")
+                    addInfo("Token rejected. Run 'opencode pair --remote' in Termux and paste the fresh link.")
                 }
             }
         }
@@ -478,7 +546,7 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun ensureSession(c: OpenCodeClient): String {
         if (state.sessionId.isNotBlank()) return state.sessionId
-        val s = c.createSession("Voice Assistant")
+        val s = c.createSession("Voice Assistant", selectedModelRef())
         // OpenCode V2 wraps HTTP responses as {"data": ...}.
         val payload = s.optJSONObject("data") ?: s
         val id = payload.optString("id").ifBlank { s.optString("id") }
@@ -745,8 +813,8 @@ private fun AssistantApp(
     onPair: (String) -> Unit,
     onSave: (String, String, Boolean) -> Unit,
     onPermission: (String, String) -> Unit,
-    onNimSave: (String, String) -> Unit,
-    onNimCheck: () -> Unit
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = BG_BOTTOM) {
         Box(
@@ -772,7 +840,7 @@ private fun AssistantApp(
                 } else {
                     ChatScreen(
                         state, onSend, onMic, onStop, onTest, onSave,
-                        onPermission, onNimSave, onNimCheck
+                        onPermission, onSelectModel, onRefreshModels
                     )
                 }
             }
@@ -884,8 +952,8 @@ private fun ChatScreen(
     onTest: () -> Unit,
     onSave: (String, String, Boolean) -> Unit,
     onPermission: (String, String) -> Unit,
-    onNimSave: (String, String) -> Unit,
-    onNimCheck: () -> Unit
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit
 ) {
     val listState = rememberLazyListState()
     val submit: () -> Unit = {
@@ -933,7 +1001,7 @@ private fun ChatScreen(
             if (state.showSettings) {
                 item {
                     SettingsCard(
-                        state, onSave, onTest, onNimSave, onNimCheck
+                        state, onSave, onTest, onSelectModel, onRefreshModels
                     ) { state.showSettings = false }
                 }
             }
@@ -1278,14 +1346,14 @@ private fun PairLoginScreen(
         Text("Connect with one link", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "Run opencode pair in Termux, then paste the link it prints.",
+            "Run 'opencode pair --remote' in Termux, then paste the https://… link it prints.",
             color = MUTED, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
         OutlinedTextField(
             value = pair,
             onValueChange = { pair = it },
-            label = { Text("Paste the opencode pair link", fontSize = 11.sp) },
+            label = { Text("Paste the opencode pair --remote link", fontSize = 11.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1302,6 +1370,11 @@ private fun PairLoginScreen(
             Text("Connect", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
         Spacer(Modifier.height(10.dp))
+        Text(
+            "Pairing uses OpenCode's encrypted remote tunnel; after pairing this app talks directly to Termux on this phone. Messages run in Termux and are sent to NVIDIA NIM.",
+            color = MUTED, fontSize = 10.sp, lineHeight = 14.sp, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
         TextButton(onClick = { advanced = !advanced }) {
             Text(
                 if (advanced) "Hide manual setup" else "Advanced: manual URL + token",
@@ -1342,15 +1415,14 @@ private fun SettingsCard(
     state: AssistantState,
     onSave: (String, String, Boolean) -> Unit,
     onTest: () -> Unit,
-    onNimSave: (String, String) -> Unit,
-    onNimCheck: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
     onClose: () -> Unit
 ) {
     var url by remember { mutableStateOf(state.serverUrl) }
     var tok by remember { mutableStateOf(state.token) }
     var speak by remember { mutableStateOf(state.speakingEnabled) }
-    var nvKey by remember { mutableStateOf(state.nimKey) }
-    var model by remember(state.nimModel) { mutableStateOf(state.nimModel) }
+    LaunchedEffect(Unit) { onRefreshModels() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1369,29 +1441,62 @@ private fun SettingsCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("NVIDIA NIM", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Provider", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefreshModels) { Text("Refresh", fontSize = 10.sp) }
+        }
         Spacer(Modifier.height(4.dp))
-        OutlinedTextField(
-            value = nvKey, onValueChange = { nvKey = it },
-            label = { Text("NVIDIA API key (nvapi-…)", fontSize = 11.sp) },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = model, onValueChange = { model = it },
-            label = { Text("Model", fontSize = 11.sp) },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(SURFACE_2)
+                .border(1.dp, ACCENT, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ACCENT, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("NVIDIA NIM", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = GREEN, modifier = Modifier.size(14.dp))
+        }
         Spacer(Modifier.height(4.dp))
         Text(
-            "Default: nvidia/nemotron-3-ultra-550b-a55b. Key is sent only to the local Termux config helper on this phone, stored in Termux for OpenCode → NVIDIA NIM.",
+            "Set your nvapi- key once in Termux with 'bash setup.sh'. Models below come from OpenCode; picking one applies it to new sessions instantly.",
             color = MUTED, fontSize = 10.sp, lineHeight = 14.sp
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onNimSave(nvKey, model) }) { Text("Save NIM key", fontSize = 11.sp) }
-            TextButton(onClick = onNimCheck) { Text("Check", fontSize = 11.sp) }
+        val choices = state.nimModels.ifEmpty {
+            listOf(ModelChoice("nvidia", "nvidia/nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra 550B"))
+        }
+        choices.take(6).forEach { choice ->
+            val selected = choice.modelID == state.nimModel
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) SURFACE_2 else Color.Transparent)
+                    .border(1.dp, if (selected) ACCENT else BORDER, RoundedCornerShape(10.dp))
+                    .clickable { onSelectModel(choice.modelID) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    shortText(
+                        if (choice.modelID.endsWith("nemotron-3-ultra-550b-a55b"))
+                            "Nemotron 3 Ultra 550B" else choice.name, 40
+                    ),
+                    color = if (selected) Color.White else Color(0xFFCBD5E1),
+                    fontSize = 11.sp, modifier = Modifier.weight(1f)
+                )
+                if (selected) Icon(
+                    Icons.Rounded.Check, contentDescription = null, tint = GREEN,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
         if (state.nimStatus.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
