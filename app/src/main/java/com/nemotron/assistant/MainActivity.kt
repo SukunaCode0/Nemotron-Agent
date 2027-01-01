@@ -1,13 +1,16 @@
 package com.nemotron.assistant
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -33,6 +36,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +59,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -109,6 +115,7 @@ class AssistantState {
     var pairLink by mutableStateOf("")
     var modelLabel by mutableStateOf("Nemotron Assistant")
     var showSettings by mutableStateOf(false)
+    var inPip by mutableStateOf(false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -122,6 +129,7 @@ class MainActivity : ComponentActivity() {
     private var autoListen = false
     private var activeClient: OpenCodeClient? = null
     private var activeClientKey = ""
+    private var pendingPip = false
     private val pairHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -170,12 +178,27 @@ class MainActivity : ComponentActivity() {
                     onTest = { reconnect() },
                     onPair = { connectWithPairLink(it) },
                     onSave = { url, tok, speak -> saveSettings(url, tok, speak) },
-                    onPermission = { id, decision -> answerPermission(id, decision) }
+                    onPermission = { id, decision -> answerPermission(id, decision) },
+                    onFloat = { requestPip() },
+                    onExpand = { exitPip() }
                 )
             }
         }
         if (state.token.isNotBlank()) reconnect()
         handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        maybeEnterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        state.inPip = isInPictureInPictureMode
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -198,8 +221,36 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action
         if (action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_ASSIST") {
-            if (state.token.isNotBlank()) startListening()
+            if (state.token.isNotBlank()) {
+                requestPip()
+                startListening()
+            }
         }
+    }
+
+    private fun requestPip() {
+        if (isInPictureInPictureMode) return
+        pendingPip = true
+        window?.decorView?.post { maybeEnterPip() }
+    }
+
+    private fun maybeEnterPip() {
+        if (!pendingPip || !isResumed || isInPictureInPictureMode) return
+        pendingPip = false
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(4, 3))
+            .apply { if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(true) }
+            .build()
+        try {
+            enterPictureInPictureMode(params)
+        } catch (e: Exception) {
+            addInfo("Floating window unavailable: ${e.message?.take(100)}")
+        }
+    }
+
+    private fun exitPip() {
+        pendingPip = false
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun client(): OpenCodeClient {
@@ -413,7 +464,7 @@ class MainActivity : ComponentActivity() {
                 if (delta.isNotEmpty()) state.answer += delta
             }
             "permission.asked" -> {
-                val id = data.optString("id")
+                val id = ev.optString("id").ifBlank { data.optString("id") }
                 val action = data.optString("action")
                 val resources = data.optJSONArray("resources")
                 val resText = (0 until (resources?.length() ?: 0)).joinToString(", ") { resources!!.optString(it) }
@@ -604,7 +655,9 @@ private fun AssistantApp(
     onTest: () -> Unit,
     onPair: (String) -> Unit,
     onSave: (String, String, Boolean) -> Unit,
-    onPermission: (String, String) -> Unit
+    onPermission: (String, String) -> Unit,
+    onFloat: () -> Unit,
+    onExpand: () -> Unit
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = BG_BOTTOM) {
         Box(
@@ -615,8 +668,10 @@ private fun AssistantApp(
                 )
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                AppHeader(state, onRole, onNewSession, onTest) { state.showSettings = !state.showSettings }
-                if (!state.connected && state.token.isBlank()) {
+                AppHeader(state, onRole, onNewSession, onTest, onFloat) { state.showSettings = !state.showSettings }
+                if (state.inPip) {
+                    PipScreen(state, onMic, onStop, onExpand)
+                } else if (!state.connected && state.token.isBlank()) {
                     PairLoginScreen(state, onPair, onSave)
                 } else {
                     ChatScreen(state, onSend, onMic, onStop, onPermission, onSave)
@@ -632,6 +687,7 @@ private fun AppHeader(
     onRole: () -> Unit,
     onNewSession: () -> Unit,
     onTest: () -> Unit,
+    onFloat: () -> Unit,
     onSettings: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -674,7 +730,84 @@ private fun AppHeader(
             TextButton(onClick = onRole) { Text("ASSISTANT", color = ACCENT, fontSize = 10.sp) }
             TextButton(onClick = onNewSession) { Text("NEW", color = ACCENT, fontSize = 10.sp) }
             TextButton(onClick = onTest) { Text("TEST", color = ACCENT, fontSize = 10.sp) }
+            TextButton(onClick = onFloat) { Text("FLOAT", color = ACCENT, fontSize = 10.sp) }
             TextButton(onClick = onSettings) { Text("SETTINGS", color = ACCENT, fontSize = 10.sp) }
+        }
+    }
+}
+
+@Composable
+private fun PipScreen(
+    state: AssistantState,
+    onMic: () -> Unit,
+    onStop: () -> Unit,
+    onExpand: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(BG_TOP, BG_BOTTOM)))
+            .padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (state.statusText) {
+                            "Ready" -> GREEN
+                            "Error" -> RED
+                            else -> AMBER
+                        }
+                    )
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                state.statusText,
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onExpand) { Text("OPEN", color = ACCENT, fontSize = 9.sp) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clickable { onExpand() }
+        ) {
+            val line = when {
+                state.listening -> "Listening…"
+                state.answer.isNotBlank() -> state.answer
+                state.pendingPermission != null -> "Permission needed — tap OPEN"
+                state.statusText == "Working" -> "Working on it…"
+                state.chat.isNotEmpty() -> state.chat.last().text
+                else -> "Tap MIC to talk"
+            }
+            Text(line, color = Color(0xFFF8FAFC), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 4)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(if (state.listening) RED else BLUE_GRADIENT)
+                    .clickable { onMic() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (state.listening) "…" else "MIC",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (state.statusText == "Working") {
+                TextButton(onClick = onStop) { Text("STOP", color = RED, fontSize = 9.sp) }
+            }
         }
     }
 }
@@ -793,6 +926,10 @@ private fun ChatScreen(
     onSave: (String, String, Boolean) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val submit: () -> Unit = {
+        val msg = state.draft.trim()
+        if (msg.isNotEmpty()) onSend(msg)
+    }
     LaunchedEffect(
         state.chat.size, state.tasks.size, state.answer.length,
         state.pendingPermission, state.listening, state.statusText, state.showSettings
@@ -853,6 +990,8 @@ private fun ChatScreen(
                 label = { Text("Ask Nemotron…", fontSize = 11.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(50),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
                 modifier = Modifier.weight(1f)
             )
             Box(
@@ -865,6 +1004,7 @@ private fun ChatScreen(
             ) {
                 Text(if (state.listening) "…" else "MIC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
+            TextButton(onClick = submit) { Text("SEND", color = ACCENT, fontSize = 10.sp) }
             if (state.statusText == "Working") {
                 TextButton(onClick = onStop) { Text("STOP", color = RED, fontSize = 10.sp) }
             }
