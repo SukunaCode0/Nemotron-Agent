@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
     private var activeClient: OpenCodeClient? = null
     private var activeClientKey = ""
     private var pendingPip = false
+    private var activityResumed = false
     private val pairHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -190,7 +191,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         maybeEnterPip()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
     }
 
     override fun onPictureInPictureModeChanged(
@@ -235,7 +242,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeEnterPip() {
-        if (!pendingPip || !isResumed || isInPictureInPictureMode) return
+        if (!pendingPip || !activityResumed || isInPictureInPictureMode) return
         pendingPip = false
         val params = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(4, 3))
@@ -794,7 +801,7 @@ private fun PipScreen(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)
-                    .background(if (state.listening) RED else BLUE_GRADIENT)
+                    .then(if (state.listening) Modifier.background(RED) else Modifier.background(BLUE_GRADIENT))
                     .clickable { onMic() },
                 contentAlignment = Alignment.Center
             ) {
