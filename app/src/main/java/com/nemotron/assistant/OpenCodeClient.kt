@@ -84,9 +84,8 @@ class OpenCodeClient(private val baseUrl: String, private val token: String) {
     }
 
     suspend fun subscribe(onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
-        val url = endpoint("/api/event").toHttpUrl()
         val req = Request.Builder()
-            .url(url)
+            .url(endpoint("/api/event"))
             .header("Authorization", authHeader())
             .header("Accept", "text/event-stream")
             .get()
