@@ -3,7 +3,6 @@
 # Run with: bash setup.sh
 
 set -euo pipefail
-DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== OpenCode V2 + NVIDIA NIM assistant setup (Termux) ==="
 
@@ -12,17 +11,17 @@ if [ -z "${TERMUX_VERSION:-}" ] && [ ! -d "/data/data/com.termux/files/usr" ]; t
   exit 1
 fi
 
-echo "[1/6] Installing packages..."
+echo "[1/5] Installing packages..."
 pkg update -y
-pkg install -y nodejs curl git ca-certificates openssl-tool termux-tools
+pkg install -y curl git ca-certificates openssl-tool termux-tools
 
-echo "[2/6] Installing OpenCode V2 CLI..."
+echo "[2/5] Installing OpenCode V2 CLI..."
 if ! command -v opencode >/dev/null 2>&1; then
   npm install -g @opencode/cli
 fi
 opencode --version || true
 
-echo "[3/6] NVIDIA API key..."
+echo "[3/5] NVIDIA API key..."
 CONFIG_DIR="$HOME/.config/opencode"
 mkdir -p "$CONFIG_DIR/agents"
 NVKEY_FILE="$CONFIG_DIR/nvidia.key"
@@ -51,7 +50,7 @@ if [ -z "${NVIDIA_API_KEY:-}" ]; then
   exit 1
 fi
 
-echo "[4/6] Writing OpenCode config..."
+echo "[4/5] Writing OpenCode config..."
 CFG="$CONFIG_DIR/opencode.jsonc"
 if [ -f "$CFG" ]; then
   cp "$CFG" "$CFG.bak.$(date +%s)"
@@ -59,7 +58,7 @@ fi
 cat > "$CFG" <<'JSON'
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "nvidia/nemotron-3-ultra-550b-a55b"
+  "model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
 }
 JSON
 
@@ -79,7 +78,7 @@ You are a voice-first personal assistant running on the user's Android phone via
 - When you finish, state the result plainly so it can be read aloud.
 MD
 
-echo "[5/6] Starting authenticated server..."
+echo "[5/5] Starting authenticated server..."
 ENVFILE="$HOME/opencode-assistant.env"
 PASS=""
 if [ -f "$ENVFILE" ]; then
@@ -91,7 +90,17 @@ fi
 opencode service set hostname 0.0.0.0
 opencode service set port 4096
 opencode service set password "$PASS"
+opencode service set env NVIDIA_API_KEY "$NVIDIA_API_KEY"
 opencode service start
+OK=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  CODE="$(curl -s -m 1 -o /dev/null -w '%{http_code}' http://127.0.0.1:4096/api/info || true)"
+  if [ "$CODE" = "200" ] || [ "$CODE" = "401" ]; then OK=1; break; fi
+  sleep 0.3
+done
+if [ "$OK" != "1" ]; then
+  echo "WARNING: OpenCode is not responding on 127.0.0.1:4096." >&2
+fi
 termux-wake-lock || true
 
 cat > "$ENVFILE" <<EOF
@@ -102,39 +111,27 @@ export NVIDIA_API_KEY='$NVIDIA_API_KEY'
 EOF
 chmod 600 "$ENVFILE"
 
-pkill -f 'nim-config-server.js' 2>/dev/null || true
-if [ -f "$DIR/nim-config-server.js" ]; then
-  nohup node "$DIR/nim-config-server.js" >/dev/null 2>&1 &
-fi
-
-HELPER="$DIR/nim-config-server.js"
 cat > "$HOME/start-assistant.sh" <<SH
 #!/data/data/com.termux/files/usr/bin/bash
 termux-wake-lock || true
 # shellcheck disable=SC1091
 source "\$HOME/opencode-assistant.env"
 opencode service start || true
-pkill -f 'nim-config-server.js' 2>/dev/null || true
-if [ -f "$HELPER" ]; then
-  nohup node "$HELPER" >/dev/null 2>&1 &
-fi
 echo "OpenCode ready at \$OPENCODE_SERVER_URL"
-echo "Run 'opencode pair' for a fresh pairing QR/token."
+echo "Run 'opencode pair --remote --yes' for a fresh pairing link."
 SH
 chmod +x "$HOME/start-assistant.sh"
 
-echo "[6/6] Done."
-IP="$(getprop dhcp.wlan0.ipaddress 2>/dev/null | tr ' ' '\n' | head -n1 || true)"
+echo "[5/5] Done."
 echo
-echo "Android app settings:"
-if [ -n "$IP" ]; then
-  echo "  Server URL : http://127.0.0.1:4096   (same phone; or http://$IP:4096 from another device)"
-else
-  echo "  Server URL : http://127.0.0.1:4096   (same phone)"
-fi
-echo "  Token      : $PASS"
+echo "Next step — pair once:"
+echo "  opencode pair --remote --yes"
+echo "or interactively (shows the remote-access consent prompt):"
+echo "  opencode pair --remote"
 echo
-echo "Optional: run 'opencode pair' to get a one-time QR pairing link instead."
+echo "Paste the https://…/auth/connect/… link it prints into the Android app."
+echo "Then open Settings and select the NVIDIA NIM provider / model."
+echo "No config helper, port 4097, or manual token copying needed."
 echo "In the Android app: tap 'Set as default assistant', then long-press Home."
 echo "To keep Termux running in the background: disable battery optimisation for Termux,"
 echo "and consider Termux:Boot + Termux:Widget (start-assistant.sh)."
