@@ -3,6 +3,7 @@ package com.nemotron.assistant
 import android.Manifest
 import android.util.Base64
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -188,6 +192,7 @@ class AssistantState {
     var nimModel by mutableStateOf("nvidia/nvidia/nemotron-3-ultra-550b-a55b")
     var nimModels by mutableStateOf(listOf<ModelChoice>())
     var nimStatus by mutableStateOf("")
+    var deviceControlEnabled by mutableStateOf(false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -252,12 +257,14 @@ class MainActivity : ComponentActivity() {
                     onPermission = { id, decision -> answerPermission(id, decision) },
                     onSelectModel = { model -> selectModel(model) },
                     onRefreshModels = { refreshModels() },
+                    onEmergencyStop = { emergencyStop() },
                     onDismiss = { dismissOverlay() }
                 )
             }
         }
         state.nimProvider = prefs.getString("nimProvider", "nvidia") ?: "nvidia"
         state.nimModel = prefs.getString("nimModel", state.nimModel) ?: state.nimModel
+        refreshDeviceControl()
         if (state.token.isNotBlank()) {
             lifecycleScope.launch {
                 maybePreferLocal()
@@ -272,6 +279,40 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         applyOverlayWindow(isAssistIntent(intent))
         handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshDeviceControl()
+    }
+
+    private fun refreshDeviceControl() {
+        val enabled = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        val cn = ComponentName(this, NemotronAccessibilityService::class.java)
+        state.deviceControlEnabled = enabled.split(':').any {
+            it.equals(cn.flattenToString(), true) || it.equals(cn.flattenToShortString(), true)
+        }
+    }
+
+    private fun emergencyStop() {
+        NemotronAccessibilityService.halt()
+        watchJob?.cancel()
+        apiJob?.cancel()
+        state.pendingPermission = null
+        if (state.answer.isNotBlank()) {
+            state.chat = (state.chat + ChatItem(ChatKind.AI, state.answer.trim())).takeLast(80)
+            state.answer = ""
+        }
+        state.statusText = "Ready"
+        lifecycleScope.launch {
+            try {
+                if (state.sessionId.isNotBlank()) client().interrupt(state.sessionId)
+            } catch (e: Exception) {
+            }
+        }
+        addInfo("EMERGENCY STOP: halted device actions and interrupted the agent.")
     }
 
     override fun onDestroy() {
@@ -738,6 +779,7 @@ class MainActivity : ComponentActivity() {
     private fun sendText(input: String) {
         val text = input.trim()
         if (text.isEmpty()) return
+        NemotronAccessibilityService.clearHalt()
         if (state.serverUrl.isBlank() || state.token.isBlank()) {
             addInfo("Connect with your pair link first.")
             return
@@ -823,6 +865,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun newSession() {
+        NemotronAccessibilityService.clearHalt()
         watchJob?.cancel()
         state.sessionId = ""
         state.answer = ""
@@ -929,6 +972,7 @@ private fun AssistantApp(
     onPermission: (String, String) -> Unit,
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit,
+    onEmergencyStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetModifier = if (state.overlayMode) {
@@ -975,7 +1019,7 @@ private fun AssistantApp(
             Column(modifier = Modifier.fillMaxSize()) {
                 AppHeader(state, onRole, onNewSession,
                     { state.showSettings = !state.showSettings },
-                    onDismiss
+                    onEmergencyStop, onDismiss
                 )
                 if (!state.connected && state.token.isBlank()) {
                     PairLoginScreen(state, onPair, onSave)
@@ -996,6 +1040,7 @@ private fun AppHeader(
     onRole: () -> Unit,
     onNewSession: () -> Unit,
     onSettings: () -> Unit,
+    onEmergencyStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1041,11 +1086,34 @@ private fun AppHeader(
             IconButton(onClick = onSettings) {
                 Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ACCENT, modifier = Modifier.size(20.dp))
             }
+            IconButton(onClick = onEmergencyStop) {
+                Icon(
+                    Icons.Rounded.Stop,
+                    contentDescription = "Emergency stop",
+                    tint = if (state.statusText == "Working") RED else MUTED,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
             if (state.overlayMode) {
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MUTED, modifier = Modifier.size(20.dp))
                 }
             }
+        }
+        if (state.statusText == "Working" || state.pendingPermission != null || state.tasks.isNotEmpty()) {
+            Button(
+                onClick = onEmergencyStop,
+                colors = ButtonDefaults.buttonColors(containerColor = RED),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                contentPadding = PaddingValues(vertical = 6.dp)
+            ) {
+                Icon(Icons.Rounded.Stop, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("EMERGENCY STOP", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(4.dp))
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER.copy(alpha = 0.5f)))
     }
@@ -1564,6 +1632,7 @@ private fun SettingsCard(
     onRefreshModels: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     var url by remember { mutableStateOf(state.serverUrl) }
     var tok by remember { mutableStateOf(state.token) }
     LaunchedEffect(Unit) { onRefreshModels() }
@@ -1646,6 +1715,44 @@ private fun SettingsCard(
             Spacer(Modifier.height(4.dp))
             Text(state.nimStatus, color = ACCENT, fontSize = 11.sp)
         }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER))
+        Spacer(Modifier.height(10.dp))
+        Text("Device control", color = ACCENT, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(SURFACE_2)
+                .border(1.dp, if (state.deviceControlEnabled) GREEN else BORDER, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = if (state.deviceControlEnabled) GREEN else AMBER,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                if (state.deviceControlEnabled) "Accessibility enabled" else "Accessibility off",
+                color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (e: Exception) {
+                }
+            }) { Text(if (state.deviceControlEnabled) "Manage" else "Enable", fontSize = 11.sp) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "When enabled, Nemotron can open apps, tap buttons, type text and press Home/Back when you ask. Only enable if you trust the agent. The red EMERGENCY STOP button halts all actions immediately.",
+            color = MUTED, fontSize = 10.sp, lineHeight = 14.sp
+        )
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(BORDER))
         Spacer(Modifier.height(10.dp))

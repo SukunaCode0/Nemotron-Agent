@@ -75,8 +75,59 @@ You are a voice-first personal assistant running on the user's Android phone via
   tool names, JSON parameters, or internal command syntax in your spoken replies.
 - When a request needs tools (files, shell, commands), actually use them and briefly state what you are doing.
 - Before destructive commands, explain what you are about to do and wait for approval.
+- You may control the phone ONLY when the user explicitly asks (for example "open WhatsApp", "tap Send", "go home", "type hello"). Use `bash ~/device-control.sh <command>`:
+  `open <app name or package>`, `home`, `back`, `recents`, `notifications`, `quick_settings`, `tap_text <label>`, `type <text>`, `tap <x> <y>`, `swipe <x1> <y1> <x2> <y2>`, `stop`.
+  Device tapping/typing requires the user to enable Device control (Accessibility) in the app's Settings.
+- If the user says stop, cancel, or emergency stop, immediately stop all tool use and do nothing further.
+- Never open apps, tap, type, or change device settings unless the user explicitly asked for it.
 - When you finish, state the result plainly so it can be read aloud.
 MD
+
+cat > "$HOME/device-control.sh" <<'DEVICESH'
+#!/data/data/com.termux/files/usr/bin/bash
+# Device control for Nemotron Assistant: open apps, tap/type via Android Accessibility.
+set -euo pipefail
+APP=com.nemotron.assistant
+ACT=com.nemotron.assistant.DEVICE_ACTION
+STOP=com.nemotron.assistant.DEVICE_STOP
+
+broadcast() {
+  am broadcast -a "$ACT" -p "$APP" "$@" >/dev/null
+}
+
+case "${1:-}" in
+  open|open_app)
+    shift
+    TARGET="$*"
+    if printf '%s' "$TARGET" | grep -qE '^[a-zA-Z0-9_.-]+$'; then
+      if pm list packages | grep -qx "package:$TARGET"; then
+        if am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$TARGET" >/dev/null 2>&1; then
+          echo "OK"
+          exit 0
+        fi
+      fi
+    fi
+    broadcast --es action open_app --es pkg "$TARGET"
+    ;;
+  home) broadcast --es action home ;;
+  back) broadcast --es action back ;;
+  recents) broadcast --es action recents ;;
+  notifications) broadcast --es action notifications ;;
+  quick_settings) broadcast --es action quick_settings ;;
+  lock) broadcast --es action lock ;;
+  tap_text) shift; broadcast --es action tap_text --es text "$*" ;;
+  type_text|type) shift; broadcast --es action type_text --es text "$*" ;;
+  tap) broadcast --es action tap --ef x "${2:-0}" --ef y "${3:-0}" ;;
+  swipe) broadcast --es action swipe --ef x1 "${2:-0}" --ef y1 "${3:-0}" --ef x2 "${4:-0}" --ef y2 "${5:-0}" ;;
+  stop) am broadcast -a "$STOP" -p "$APP" >/dev/null ;;
+  *)
+    echo "Usage: bash ~/device-control.sh {open <app>|home|back|recents|tap_text <label>|type <text>|tap <x> <y>|swipe <x1> <y1> <x2> <y2>|stop}" >&2
+    exit 1
+    ;;
+esac
+echo "OK"
+DEVICESH
+chmod +x "$HOME/device-control.sh"
 
 echo "[5/5] Starting authenticated server..."
 ENVFILE="$HOME/opencode-assistant.env"
@@ -132,6 +183,8 @@ echo
 echo "Paste the https://…/auth/connect/… link it prints into the Android app."
 echo "Then open Settings and select the NVIDIA NIM provider / model."
 echo "No config helper, port 4097, or manual token copying needed."
-echo "In the Android app: tap 'Set as default assistant', then long-press Home."
+echo "In the Android app: open Settings -> Device control and enable Accessibility if you want"
+echo "Nemotron to open apps, tap and type for you. The red EMERGENCY STOP button halts it anytime."
+echo "Then tap 'Set as default assistant' and long-press Home."
 echo "To keep Termux running in the background: disable battery optimisation for Termux,"
 echo "and consider Termux:Boot + Termux:Widget (start-assistant.sh)."

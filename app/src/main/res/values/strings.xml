@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nemotron Assistant</string>
+    <string name="accessibility_description">Lets Nemotron open apps, tap buttons, type text, and press Home or Back when you ask it to control your device. Only enable this if you trust the agent. Use the red Emergency Stop button to halt all actions immediately.</string>
 </resources>
